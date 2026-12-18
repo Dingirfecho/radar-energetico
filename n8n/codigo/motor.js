@@ -1,0 +1,327 @@
+// Radar Energético · motor de análisis (reglas fijas, sin LLM)
+// Recibe las facturas ya leídas (un objeto por factura) y devuelve:
+// perfil de consumo por punto de suministro, estacionalidad, mejoras con ahorro
+// estimado y la recomendación de pool. Este mismo código va pegado en el nodo
+// "Perfil, mejoras y pool" del workflow de n8n: si se cambia una regla, cambiarla en los dos lados.
+
+var PARAM = {
+  umbral_conf: 0.75,          // lectura por debajo de esto queda para revisar
+  margen_potencia: 1.05,      // margen sobre la demanda máxima de los últimos 12 meses
+  recargo_exceso: 1.5,        // el kW excedido se paga 1,5 veces el precio del kW contratado
+  precio_kw_ref: 8500,        // $/kW-mes si la factura no trae el cargo unitario (referencia)
+  cos_phi_min: 0.95,
+  pico_max: 0.35,             // más de 35% del consumo en pico activa la palanca de horarios
+  corrimiento: 0.20,          // se supone mover el 20% del consumo pico a valle
+  desvio_costo: 0.25,         // un mes con $/kWh 25% sobre la mediana se marca para revisar
+  umbral_gudi_kw: 300,        // compra directa en el MEM desde 300 kW por punto (Res. SE 400/2025)
+  umbral_espera_kw: 100,      // entre 100 y 300 kW: lista de espera del pool
+  // Ahorro de referencia sobre el componente energía, a validar con cotizaciones reales
+  pools: {
+    base:      { nombre: 'Pool Base · contrato térmico a plazo (MEM)', ahorro_pct: 0.15 },
+    renovable: { nombre: 'Pool Renovable · MATER (solar y eólica)', ahorro_pct: 0.10 },
+    mixto:     { nombre: 'Pool Mixto estacional · base a plazo + picos al spot', ahorro_pct: 0.12 }
+  }
+};
+
+var MESES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+var ESTACION = { 12: 'verano', 1: 'verano', 2: 'verano', 3: 'otoño', 4: 'otoño', 5: 'otoño', 6: 'invierno', 7: 'invierno', 8: 'invierno', 9: 'primavera', 10: 'primavera', 11: 'primavera' };
+
+function num(x) { var v = Number(x); return isFinite(v) ? v : 0; }
+function r0(x) { return Math.round(x); }
+function r2(x) { return Math.round(x * 100) / 100; }
+function suma(a) { return a.reduce(function (s, x) { return s + x; }, 0); }
+function prom(a) { return a.length ? suma(a) / a.length : 0; }
+function mediana(a) { if (!a.length) return 0; var b = a.slice().sort(function (x, y) { return x - y; }); var m = Math.floor(b.length / 2); return b.length % 2 ? b[m] : (b[m - 1] + b[m]) / 2; }
+function percentil(a, p) { if (!a.length) return 0; var b = a.slice().sort(function (x, y) { return x - y; }); var i = Math.min(b.length - 1, Math.max(0, Math.ceil(p * b.length) - 1)); return b[i]; }
+function fmt(x) { return Number(x || 0).toLocaleString('es-AR', { maximumFractionDigits: 0 }); }
+
+function mesRef(d) {
+  var s = String(d.mes_referencia || '');
+  var m = s.match(/(20\d\d)[-\/.](\d{1,2})/);
+  if (m) return m[1] + '-' + ('0' + m[2]).slice(-2);
+  var h = String(d.periodo_hasta || d.periodo || '');
+  m = h.match(/(\d{1,2})[-\/.](\d{1,2})[-\/.](20\d\d)/);
+  if (m) return m[3] + '-' + ('0' + m[2]).slice(-2);
+  m = h.match(/(20\d\d)[-\/.](\d{1,2})/);
+  if (m) return m[1] + '-' + ('0' + m[2]).slice(-2);
+  return '';
+}
+
+// ---------- 1. Normalizar y agrupar ----------
+function normalizar(lista, P) {
+  var ok = [], revisar = [];
+  lista.forEach(function (it) {
+    var d = it.datos || {};
+    var serv = String(d.servicio || 'electricidad').toLowerCase().indexOf('gas') >= 0 ? 'gas' : 'electricidad';
+    var mes = mesRef(d);
+    var conf = Math.max(0, Math.min(1, num(d.confianza)));
+    var dias = num(d.dias) || 30;
+    var f = {
+      archivo: it.archivo || '', link: it.link || '', servicio: serv, mes: mes,
+      suministro: String(d.punto_suministro || d.nro_cliente || 'principal').replace(/\s+/g, ''),
+      distribuidora: d.distribuidora || '', titular: d.titular || '', cuit: d.cuit || '', tarifa: String(d.tarifa || '').toUpperCase(),
+      dias: dias, k: 30 / dias,
+      pc: num(d.potencia_contratada_kw), pr: num(d.potencia_registrada_kw),
+      kwh: num(d.energia_kwh_total), pico: num(d.energia_pico_kwh), valle: num(d.energia_valle_kwh), resto: num(d.energia_resto_kwh),
+      pp: num(d.precio_pico), pv: num(d.precio_valle), pres: num(d.precio_resto),
+      cargo_energia: num(d.cargo_energia_total), pkw: num(d.cargo_potencia_unit), cargo_potencia: num(d.cargo_potencia_total),
+      cos: num(d.cos_phi), kvarh: num(d.energia_reactiva_kvarh),
+      rfp: num(d.recargo_factor_potencia), rex: num(d.recargo_exceso_potencia),
+      impuestos: num(d.impuestos_total), importe: num(d.importe_total),
+      estimada: d.lectura_estimada === true || String(d.lectura_estimada).toLowerCase() === 'true',
+      m3: num(d.consumo_m3), conf: conf
+    };
+    if (!f.kwh && f.pico + f.valle + f.resto > 0) f.kwh = f.pico + f.valle + f.resto;
+    var motivo = !it.leida ? 'No se pudo leer el archivo' : conf < P.umbral_conf ? 'Lectura con confianza baja (' + conf.toFixed(2) + ')' : !mes ? 'No se identificó el mes de la factura' : (serv === 'electricidad' ? !f.kwh : !f.m3) ? 'No se encontró el consumo' : '';
+    if (motivo) revisar.push({ archivo: f.archivo, link: f.link, motivo: motivo }); else ok.push(f);
+  });
+  // Duplicados: mismo suministro, servicio y mes
+  var vistos = {}, unicas = [], duplicadas = [];
+  ok.forEach(function (f) {
+    var key = f.servicio + '|' + f.suministro + '|' + f.mes;
+    if (vistos[key]) duplicadas.push({ archivo: f.archivo, igual_a: vistos[key].archivo, mes: f.mes, mismo_importe: Math.abs(vistos[key].importe - f.importe) < 1 });
+    else { vistos[key] = f; unicas.push(f); }
+  });
+  return { facturas: unicas, revisar: revisar, duplicadas: duplicadas };
+}
+
+// ---------- 2. Perfil de un punto de suministro eléctrico ----------
+function perfilElectrico(fs, P) {
+  fs.sort(function (a, b) { return a.mes < b.mes ? -1 : 1; });
+  var n = fs.length;
+  var meses = fs.map(function (f) {
+    var m = Number(f.mes.slice(5, 7));
+    return {
+      mes: f.mes, etiqueta: MESES[m - 1] + ' ' + f.mes.slice(2, 4), estacion: ESTACION[m],
+      kwh: r0(f.kwh * f.k), kw: f.pr, importe: r0(f.importe * f.k),
+      precio_kwh: f.kwh ? r2(f.importe / f.kwh) : 0, estimada: f.estimada, archivo: f.archivo
+    };
+  });
+  var kwhs = meses.map(function (m) { return m.kwh; });
+  var regs = fs.map(function (f) { return f.pr; }).filter(function (x) { return x > 0; });
+  var kwh_anual = n >= 12 ? suma(kwhs.slice(-12)) : prom(kwhs) * 12;
+  var importe_anual = n >= 12 ? suma(meses.slice(-12).map(function (m) { return m.importe; })) : prom(meses.map(function (m) { return m.importe; })) * 12;
+  var kw_max = regs.length ? Math.max.apply(null, regs) : 0;
+  var kw_p50 = mediana(regs);
+  var ultima = fs[n - 1];
+  var pc = ultima.pc;
+  var pkw = ultima.pkw || prom(fs.map(function (f) { return f.pkw; }).filter(Boolean)) || P.precio_kw_ref;
+
+  // Factor de carga: energía del mes / (demanda máxima del mes x 730 h)
+  var fcs = fs.filter(function (f) { return f.pr > 0 && f.kwh > 0; }).map(function (f) { return (f.kwh * f.k) / (f.pr * 730); });
+  var factor_carga = r2(Math.min(1, prom(fcs)));
+
+  // Estacionalidad
+  var media = prom(kwhs) || 1;
+  var porEst = {};
+  meses.forEach(function (m) { (porEst[m.estacion] = porEst[m.estacion] || []).push(m.kwh); });
+  var indices = {};
+  Object.keys(porEst).forEach(function (e) { indices[e] = r2(prom(porEst[e]) / media); });
+  var amplitud = Math.min.apply(null, kwhs) > 0 ? r2(Math.max.apply(null, kwhs) / Math.min.apply(null, kwhs)) : 0;
+  var ver = indices['verano'] || 0, inv = indices['invierno'] || 0;
+  var tipo_est = n < 6 ? 'Sin datos suficientes (menos de 6 meses)'
+    : amplitud < 1.25 ? 'Plano: consume parecido todo el año'
+    : ver >= inv && ver > 1.08 ? 'Pico de verano (climatización)'
+    : inv > ver && inv > 1.08 ? 'Pico de invierno (calefacción o procesos)'
+    : 'Variable sin estación dominante';
+  var mesPico = meses.reduce(function (a, b) { return b.kwh > a.kwh ? b : a; }, meses[0]);
+  var mesValle = meses.reduce(function (a, b) { return b.kwh < a.kwh ? b : a; }, meses[0]);
+
+  // Franjas horarias (ponderado por energía)
+  var tPico = suma(fs.map(function (f) { return f.pico * f.k; })), tValle = suma(fs.map(function (f) { return f.valle * f.k; })), tResto = suma(fs.map(function (f) { return f.resto * f.k; }));
+  var tFr = tPico + tValle + tResto;
+  var franjas = tFr > 0 ? { pico: r2(tPico / tFr), valle: r2(tValle / tFr), resto: r2(tResto / tFr) } : null;
+
+  // Costo y tendencia
+  var precios = meses.map(function (m) { return m.precio_kwh; }).filter(Boolean);
+  var precio_medio = kwh_anual ? r2(importe_anual / kwh_anual) : 0;
+  var tendencia = null;
+  if (precios.length >= 6) {
+    var ini = prom(precios.slice(0, 3)), fin = prom(precios.slice(-3));
+    tendencia = ini ? r2((fin - ini) / ini) : null;
+  }
+  var energiaFs = fs.filter(function (f) { return f.cargo_energia > 0 && f.kwh > 0; });
+  var precio_energia = energiaFs.length ? prom(energiaFs.map(function (f) { return f.cargo_energia / f.kwh; })) : precio_medio * 0.6;
+
+  var perfil = {
+    meses_analizados: n, anualizado: n < 12,
+    tarifa: ultima.tarifa, distribuidora: ultima.distribuidora,
+    consumo_anual_kwh: r0(kwh_anual), consumo_anual_mwh: r2(kwh_anual / 1000),
+    consumo_mensual_promedio_kwh: r0(media), importe_anual: r0(importe_anual),
+    potencia_contratada_kw: pc, demanda_maxima_kw: kw_max, demanda_mediana_kw: kw_p50,
+    factor_carga: factor_carga, precio_medio_kwh: precio_medio, precio_energia_kwh: r2(precio_energia),
+    tendencia_precio: tendencia, franjas: franjas,
+    estacionalidad: { tipo: tipo_est, indices: indices, amplitud: amplitud, mes_pico: mesPico.etiqueta, mes_valle: mesValle.etiqueta },
+    meses: meses
+  };
+
+  // ---------- 3. Mejoras ----------
+  var M = [];
+  // 3.1 Potencia: la contratada tiene que cubrir el pico estacional (el mes más alto del año) con un margen chico
+  if (pc > 0 && regs.length >= 3) {
+    var ult12 = fs.slice(-12).map(function (f) { return f.pr; }).filter(function (x) { return x > 0; });
+    var pico12 = Math.max.apply(null, ult12);
+    var sug = Math.ceil(pico12 * P.margen_potencia);
+    var fPico = fs.slice(-12).reduce(function (a, b) { return b.pr > a.pr ? b : a; });
+    var etqPico = MESES[Number(fPico.mes.slice(5, 7)) - 1] + ' ' + fPico.mes.slice(2, 4) + ', ' + ESTACION[Number(fPico.mes.slice(5, 7))];
+    var meses_exceso = fs.filter(function (f) { return f.pr > pc; });
+    var rexTot = suma(fs.map(function (f) { return f.rex * f.k; }));
+    if (pc > sug * 1.03) {
+      M.push({
+        palanca: 'Potencia', titulo: 'Bajar la potencia contratada',
+        detalle: 'Contrata ' + pc + ' kW y en los últimos ' + ult12.length + ' meses la demanda máxima fue de ' + fmt(pico12) + ' kW (' + etqPico + '). El resto del año registra entre ' + fmt(Math.min.apply(null, ult12)) + ' y ' + fmt(pico12) + ' kW.',
+        accion: 'Pedir a la distribuidora bajar la potencia contratada a ' + sug + ' kW: cubre el pico estacional con un 5% de margen.',
+        ahorro_anual: r0((pc - sug) * pkw * 12), inversion: 'Ninguna', plazo: 'Inmediato'
+      });
+    } else if (meses_exceso.length || rexTot > 0) {
+      var multa = rexTot > 0 ? rexTot * 12 / n : suma(meses_exceso.map(function (f) { return (f.pr - pc) * pkw * (P.recargo_exceso - 1); })) * 12 / n;
+      M.push({
+        palanca: 'Potencia', titulo: 'Subir la potencia contratada para evitar multas',
+        detalle: 'En ' + meses_exceso.length + ' mes(es) la demanda superó los ' + pc + ' kW contratados (máximo ' + fmt(pico12) + ' kW)' + (rexTot ? ' y se pagaron $ ' + fmt(rexTot) + ' de recargo' : '') + '.',
+        accion: 'Ajustar la potencia contratada a ' + sug + ' kW antes del próximo ' + (ver >= inv ? 'verano' : 'invierno') + '.',
+        ahorro_anual: r0(Math.max(0, multa)), inversion: 'Ninguna', plazo: 'Inmediato'
+      });
+    }
+  }
+  // 3.2 Energía reactiva
+  var rfpTot = suma(fs.map(function (f) { return f.rfp * f.k; }));
+  var cosVals = fs.map(function (f) { return f.cos; }).filter(Boolean);
+  var cosMin = cosVals.length ? Math.min.apply(null, cosVals) : 0;
+  if (rfpTot > 0 || (cosMin > 0 && cosMin < P.cos_phi_min)) {
+    var kvar = cosMin > 0 && cosMin < P.cos_phi_min && kw_max ? r0(kw_max * (Math.tan(Math.acos(cosMin)) - Math.tan(Math.acos(P.cos_phi_min)))) : null;
+    M.push({
+      palanca: 'Energía reactiva', titulo: 'Corregir el factor de potencia',
+      detalle: 'Coseno fi mínimo de ' + (cosMin || 's/d') + ' (se exige ' + P.cos_phi_min + '). Recargos en ' + fs.filter(function (f) { return f.rfp > 0; }).length + ' de ' + n + ' facturas.' + (kvar ? ' Hace falta compensar unos ' + kvar + ' kVAr.' : ''),
+      accion: 'Cotizar un banco de capacitores' + (kvar ? ' de ~' + kvar + ' kVAr' : '') + '. Se repaga con el recargo evitado.',
+      ahorro_anual: r0(rfpTot * (12 / n)), inversion: 'Baja (a cotizar)', plazo: '1 a 2 meses'
+    });
+  }
+  // 3.3 Tarifa
+  var tar = ultima.tarifa;
+  if (/T2/.test(tar) && kw_max > 0 && kw_max < 10) M.push({ palanca: 'Tarifa', titulo: 'Pasar a T1 (pequeñas demandas)', detalle: 'Está en ' + tar + ' con una demanda máxima de ' + kw_max + ' kW en todo el año.', accion: 'Solicitar el recambio de categoría a T1.', ahorro_anual: r0(pc * pkw * 0.5 * 12), inversion: 'Ninguna', plazo: 'Inmediato' });
+  if (/T1/.test(tar) && kw_max >= 10) M.push({ palanca: 'Tarifa', titulo: 'Riesgo de recategorización', detalle: 'Está en ' + tar + ' pero registró ' + kw_max + ' kW: la distribuidora puede recategorizar con retroactivo.', accion: 'Regularizar la categoría antes de que la cambien de oficio.', ahorro_anual: 0, inversion: 'Ninguna', plazo: 'Inmediato' });
+  if (/T2/.test(tar) && kw_max >= 50) M.push({ palanca: 'Tarifa', titulo: 'Encuadre en T3 (grandes demandas)', detalle: 'Está en ' + tar + ' con ' + kw_max + ' kW de demanda máxima: corresponde T3, con precios por banda horaria.', accion: 'Revisar el encuadre con la distribuidora y simular T3 con este perfil horario.', ahorro_anual: 0, inversion: 'Ninguna', plazo: '1 mes' });
+  // 3.4 Horarios
+  var ppm = prom(fs.map(function (f) { return f.pp; }).filter(Boolean)), pvm = prom(fs.map(function (f) { return f.pv; }).filter(Boolean));
+  if (franjas && franjas.pico > P.pico_max && ppm > pvm && pvm > 0) {
+    M.push({
+      palanca: 'Horarios', titulo: 'Mover consumo del horario pico',
+      detalle: r0(franjas.pico * 100) + '% del consumo cae en pico (18 a 23 h). Mover el ' + r0(P.corrimiento * 100) + '% de ese consumo a valle baja el costo de energía' + (ver > 1.08 ? '; en verano conviene pre-enfriar en valle' : '') + '.',
+      accion: 'Revisar turnos, hornos, bombas y climatización que se puedan programar en valle.',
+      ahorro_anual: r0(tPico * (12 / n) * P.corrimiento * (ppm - pvm)), inversion: 'Ninguna', plazo: '1 mes'
+    });
+  }
+  // 3.5 Errores y desvíos
+  var med = mediana(precios);
+  var raros = meses.filter(function (m) { return med && m.precio_kwh > med * (1 + P.desvio_costo); });
+  var estimadas = meses.filter(function (m) { return m.estimada; });
+  if (raros.length || estimadas.length) {
+    M.push({
+      palanca: 'Errores', titulo: 'Revisar facturas con desvíos',
+      detalle: (estimadas.length ? estimadas.length + ' factura(s) con lectura estimada (' + estimadas.map(function (m) { return m.etiqueta; }).join(', ') + '). ' : '') + (raros.length ? 'Meses con $/kWh muy por encima de lo normal: ' + raros.map(function (m) { return m.etiqueta + ' ($ ' + m.precio_kwh + ')'; }).join(', ') + '.' : ''),
+      accion: 'Reclamar a la distribuidora la refacturación con lectura real y revisar los conceptos de esos meses.',
+      ahorro_anual: 0, recupero_unico: r0(suma(raros.map(function (m) { return (m.precio_kwh - med) * m.kwh; }))), inversion: 'Ninguna', plazo: 'Inmediato'
+    });
+  }
+  // 3.6 Estacionalidad
+  if (ver > 1.15) M.push({ palanca: 'Estacionalidad', titulo: 'Preparar el pico de verano', detalle: 'El consumo de verano es ' + r0((ver - 1) * 100) + '% mayor al promedio. La climatización define la potencia máxima del año.', accion: 'Mantenimiento de equipos de frío antes de diciembre, setpoint de 24 °C y pre-enfriamiento en valle.', ahorro_anual: r0((ver - 1) * media * 3 * 0.10 * precio_energia), inversion: 'Baja', plazo: 'Antes del verano' });
+  if (inv > 1.15) M.push({ palanca: 'Estacionalidad', titulo: 'Bajar el pico de invierno', detalle: 'El consumo de invierno es ' + r0((inv - 1) * 100) + '% mayor al promedio.', accion: 'Revisar calefacción eléctrica, aislación y escalonar el arranque de equipos.', ahorro_anual: r0((inv - 1) * media * 3 * 0.10 * precio_energia), inversion: 'Baja', plazo: 'Antes del invierno' });
+
+  M.sort(function (a, b) { var ia = a.inversion === 'Ninguna' ? 0 : 1, ib = b.inversion === 'Ninguna' ? 0 : 1; return ia - ib || (b.ahorro_anual + (b.recupero_unico || 0)) - (a.ahorro_anual + (a.recupero_unico || 0)); });
+
+  // ---------- 4. Pool ----------
+  var pool = recomendarPool(perfil, P);
+  return { perfil: perfil, mejoras: M, pool: pool };
+}
+
+function recomendarPool(p, P) {
+  var kw = p.demanda_maxima_kw, fc = p.factor_carga, amp = p.estacionalidad.amplitud || 1;
+  var dia = p.franjas ? p.franjas.resto : 0.5; // la franja resto (5 a 18 h) es la que coincide con la generación solar
+  var eleg = kw >= P.umbral_gudi_kw ? 'Elegible' : kw >= P.umbral_espera_kw ? 'Lista de espera' : 'No elegible hoy';
+  var motivoEleg = eleg === 'Elegible' ? 'Demanda máxima de ' + fmt(kw) + ' kW: supera los ' + P.umbral_gudi_kw + ' kW por punto de suministro y puede comprar directo en el mercado mayorista (Gran Usuario).'
+    : eleg === 'Lista de espera' ? 'Demanda máxima de ' + fmt(kw) + ' kW: todavía no llega a los ' + P.umbral_gudi_kw + ' kW. Conviene sumarlo a la lista de espera del pool y ejecutar ahora las palancas sin inversión.'
+    : 'Demanda máxima de ' + fmt(kw) + ' kW: el ahorro está en las palancas de la factura, no en el pool.';
+  var puntajes = {
+    base: r0(100 * (0.6 * Math.min(1, fc / 0.6) + 0.4 * Math.max(0, 1 - (amp - 1) / 0.8))),
+    renovable: r0(100 * (0.7 * Math.min(1, dia / 0.55) + 0.3 * Math.min(1, fc / 0.5))),
+    mixto: r0(100 * (0.7 * Math.min(1, (amp - 1) / 0.6) + 0.3 * Math.min(1, fc / 0.4)))
+  };
+  var orden = Object.keys(puntajes).sort(function (a, b) { return puntajes[b] - puntajes[a]; });
+  var elegido = orden[0];
+  var kwhs = p.meses.map(function (m) { return m.kwh; });
+  var base = percentil(kwhs, 0.2) * 12;
+  var cobertura = elegido === 'mixto' ? base : elegido === 'base' ? Math.min(p.consumo_anual_kwh, percentil(kwhs, 0.5) * 12) : p.consumo_anual_kwh * 0.7;
+  var porque = {
+    base: 'Consumo parejo (factor de carga ' + fc + ', amplitud estacional ' + amp + '): un contrato a plazo por bloque fijo se aprovecha casi entero.',
+    renovable: r0(dia * 100) + '% del consumo es diurno (franja resto): calza con la generación solar del MATER y suma certificado de energía renovable.',
+    mixto: 'Consumo estacional (amplitud ' + amp + ', ' + p.estacionalidad.tipo.toLowerCase() + '): conviene contratar a plazo solo la base y comprar los picos al spot.'
+  };
+  return {
+    elegibilidad: eleg, motivo_elegibilidad: motivoEleg,
+    recomendado: elegido, nombre: P.pools[elegido].nombre, por_que: porque[elegido],
+    puntajes: puntajes, alternativa: P.pools[orden[1]].nombre,
+    volumen_contrato_mwh: r2(cobertura / 1000), potencia_bloque_kw: r0(cobertura / 8760),
+    ahorro_anual_estimado: eleg === 'No elegible hoy' ? 0 : r0(cobertura * p.precio_energia_kwh * P.pools[elegido].ahorro_pct),
+    supuesto: 'Ahorro de referencia del ' + r0(P.pools[elegido].ahorro_pct * 100) + '% sobre el componente energía, a validar con las cotizaciones del pool.'
+  };
+}
+
+// ---------- Gas (perfil simple) ----------
+function perfilGas(fs, P) {
+  fs.sort(function (a, b) { return a.mes < b.mes ? -1 : 1; });
+  var n = fs.length;
+  var meses = fs.map(function (f) { var m = Number(f.mes.slice(5, 7)); return { mes: f.mes, etiqueta: MESES[m - 1] + ' ' + f.mes.slice(2, 4), estacion: ESTACION[m], m3: r0(f.m3 * f.k), importe: r0(f.importe * f.k), estimada: f.estimada, archivo: f.archivo }; });
+  var m3s = meses.map(function (m) { return m.m3; });
+  var anual = n >= 12 ? suma(m3s.slice(-12)) : prom(m3s) * 12;
+  var media = prom(m3s) || 1, porEst = {}, indices = {};
+  meses.forEach(function (m) { (porEst[m.estacion] = porEst[m.estacion] || []).push(m.m3); });
+  Object.keys(porEst).forEach(function (e) { indices[e] = r2(prom(porEst[e]) / media); });
+  var tar = fs[n - 1].tarifa, M = [];
+  var cat = /SGP\s*3/.test(tar) ? 3 : /SGP\s*2/.test(tar) ? 2 : /SGP\s*1/.test(tar) ? 1 : 0;
+  var corr = anual > 108000 ? 3 : anual > 9000 ? 2 : 1;
+  var importe_anual = n >= 12 ? suma(meses.slice(-12).map(function (m) { return m.importe; })) : prom(meses.map(function (m) { return m.importe; })) * 12;
+  if (cat && corr < cat) M.push({ palanca: 'Tarifa', titulo: 'Recategorizar el gas a SGP' + corr, detalle: 'Está en SGP' + cat + ' con ' + fmt(anual) + ' m³ al año: corresponde SGP' + corr + '.', accion: 'Solicitar la recategorización.', ahorro_anual: r0(importe_anual * 0.08), inversion: 'Ninguna', plazo: 'Inmediato' });
+  var rcap = suma(fs.map(function (f) { return f.rex * f.k; }));
+  if (rcap > 0) M.push({ palanca: 'Potencia', titulo: 'Ajustar la capacidad reservada', detalle: 'Se pagaron $ ' + fmt(rcap) + ' por exceso sobre la capacidad reservada.', accion: 'Ajustar la capacidad al consumo real de invierno.', ahorro_anual: r0(rcap * 12 / n), inversion: 'Ninguna', plazo: 'Inmediato' });
+  return { perfil: { meses_analizados: n, anualizado: n < 12, tarifa: tar, consumo_anual_m3: r0(anual), importe_anual: r0(importe_anual), estacionalidad: { indices: indices, tipo: (indices['invierno'] || 0) > 1.2 ? 'Pico de invierno (calefacción)' : 'Parejo' }, meses: meses }, mejoras: M, pool: null };
+}
+
+// ---------- Análisis completo ----------
+function analizar(lista, cliente, P) {
+  P = P || PARAM;
+  var norm = normalizar(lista, P);
+  var grupos = {};
+  norm.facturas.forEach(function (f) { var k = f.servicio + '|' + f.suministro; (grupos[k] = grupos[k] || []).push(f); });
+  var suministros = Object.keys(grupos).map(function (k) {
+    var fs = grupos[k], s = fs[0].servicio;
+    var r = s === 'gas' ? perfilGas(fs, P) : perfilElectrico(fs, P);
+    r.servicio = s; r.suministro = fs[0].suministro; r.distribuidora = fs[0].distribuidora; r.titular = fs[0].titular;
+    return r;
+  });
+  var mejoras = [];
+  suministros.forEach(function (s) { s.mejoras.forEach(function (m) { mejoras.push(Object.assign({ suministro: s.suministro, servicio: s.servicio }, m)); }); });
+  var ahorroMejoras = suma(mejoras.map(function (m) { return m.ahorro_anual; }));
+  var recupero = suma(mejoras.map(function (m) { return m.recupero_unico || 0; }));
+  var ahorroPool = suma(suministros.map(function (s) { return s.pool ? s.pool.ahorro_anual_estimado : 0; }));
+  var importeAnual = suma(suministros.map(function (s) { return s.perfil.importe_anual || 0; }));
+  var elec = suministros.filter(function (s) { return s.servicio === 'electricidad'; });
+  var kwTotal = suma(elec.map(function (s) { return s.perfil.demanda_maxima_kw; }));
+  var titular = (suministros[0] || {}).titular || '';
+  var estado = !norm.facturas.length ? 'Sin facturas legibles' : norm.revisar.length ? 'Revisar' : suministros.some(function (s) { return s.perfil.meses_analizados < 12; }) ? 'Informe parcial' : 'Informe listo';
+  return {
+    cliente: cliente || titular, titular: titular, cuit: (norm.facturas[0] || {}).cuit || '',
+    estado: estado,
+    resumen: {
+      facturas_recibidas: lista.length, facturas_analizadas: norm.facturas.length,
+      suministros: suministros.length, importe_anual: r0(importeAnual),
+      ahorro_mejoras_anual: r0(ahorroMejoras), ahorro_pool_anual: r0(ahorroPool),
+      ahorro_total_anual: r0(ahorroMejoras + ahorroPool), recupero_unico: r0(recupero),
+      pct_sobre_factura: importeAnual ? r2((ahorroMejoras + ahorroPool) / importeAnual * 100) : 0,
+      demanda_total_kw: kwTotal
+    },
+    suministros: suministros, mejoras: mejoras,
+    a_revisar: norm.revisar, duplicadas: norm.duplicadas
+  };
+}
+
+if (typeof module !== 'undefined') module.exports = { analizar: analizar, PARAM: PARAM };
