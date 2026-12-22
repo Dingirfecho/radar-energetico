@@ -15,6 +15,10 @@ var PARAM = {
   desvio_costo: 0.25,         // un mes con $/kWh de energía 25% sobre sus meses vecinos se marca para revisar
   umbral_gudi_kw: 300,        // compra directa en el MEM desde 300 kW por punto (Res. SE 400/2025)
   umbral_espera_kw: 100,      // entre 100 y 300 kW: lista de espera del pool
+  // Generación distribuida (Ley 27.424): usuario-generador mediano hasta 300 kW, tope = potencia contratada
+  solar_kwh_kwp: 1500,        // kWh por año por kWp instalado (conservador para el centro y norte del país)
+  solar_cobertura: 0.6,       // la instalación cubre el 60% del consumo diurno (franja resto) para autoconsumir casi todo
+  ugme_max_kw: 300,
   // Ahorro de referencia sobre el componente energía, a validar con cotizaciones reales
   pools: {
     base:      { nombre: 'Pool Base · contrato térmico a plazo (MEM)', ahorro_pct: 0.15 },
@@ -308,7 +312,7 @@ function perfilElectrico(fs, P) {
 
   // ---------- 4. Pool ----------
   var pool = recomendarPool(perfil, P);
-  return { perfil: perfil, mejoras: M, pool: pool };
+  return { perfil: perfil, mejoras: M, pool: pool, ofertas: ofertasEticorp(perfil, pool, M, P) };
 }
 
 function recomendarPool(p, P) {
@@ -317,7 +321,7 @@ function recomendarPool(p, P) {
   var eleg = kw >= P.umbral_gudi_kw ? 'Elegible' : kw >= P.umbral_espera_kw ? 'Lista de espera' : 'No elegible hoy';
   var motivoEleg = eleg === 'Elegible' ? 'Demanda máxima de ' + fmt(kw) + ' kW: supera los ' + P.umbral_gudi_kw + ' kW por punto de suministro y puede comprar directo en el mercado mayorista (Gran Usuario).'
     : eleg === 'Lista de espera' ? 'Demanda máxima de ' + fmt(kw) + ' kW: todavía no llega a los ' + P.umbral_gudi_kw + ' kW. Conviene sumarlo a la lista de espera del pool y ejecutar ahora las palancas sin inversión.'
-    : 'Demanda máxima de ' + fmt(kw) + ' kW: el ahorro está en las palancas de la factura, no en el pool.';
+    : 'Demanda máxima de ' + fmt(kw) + ' kW: todavía no puede comprar en el mercado mayorista (pide ' + P.umbral_gudi_kw + ' kW por punto). Abajo está lo que Eticorp le ofrece hoy.';
   var puntajes = {
     base: r0(100 * (0.6 * Math.min(1, fc / 0.6) + 0.4 * Math.max(0, 1 - (amp - 1) / 0.8))),
     renovable: r0(100 * (0.7 * Math.min(1, dia / 0.55) + 0.3 * Math.min(1, fc / 0.5))),
@@ -343,6 +347,44 @@ function recomendarPool(p, P) {
   };
 }
 
+// ---------- 5. Oferta Eticorp: siempre hay algo para ofrecer ----------
+// Regla: ningún informe sale sin una oferta concreta. Sin datos suficientes no se inventa el ahorro (queda en 0 y se dice qué falta).
+function ofertasEticorp(p, pool, M, P) {
+  var O = [];
+  var kw = p.demanda_maxima_kw, pc = p.potencia_contratada_kw;
+  if (pool.elegibilidad === 'Elegible') {
+    O.push({ tipo: 'Pool', titulo: pool.nombre, detalle: 'Puede comprar en el mercado mayorista como Gran Usuario (' + fmt(kw) + ' kW por punto). Eticorp negocia el contrato en bloque con otros clientes.', accion: 'Firmar la carta de intención para cotizar ' + fmt(pool.volumen_contrato_mwh) + ' MWh/año en el próximo pool.', ahorro_anual: pool.ahorro_anual_estimado, inversion: 'Ninguna' });
+  }
+  // Generación solar en el lugar (usuario-generador, Ley 27.424): sirve para cualquier tamaño hasta 300 kW
+  var diurno = p.franjas ? p.consumo_anual_kwh * p.franjas.resto : p.consumo_anual_kwh * 0.5;
+  var tope = Math.min(P.ugme_max_kw, pc > 0 ? pc : kw > 0 ? kw : P.ugme_max_kw);
+  var kwp = Math.min(tope, Math.round(diurno * P.solar_cobertura / P.solar_kwh_kwp));
+  if (kwp >= 3) {
+    var gen = kwp * P.solar_kwh_kwp;
+    O.push({
+      tipo: 'Solar', titulo: 'Generación solar propia de ~' + kwp + ' kWp',
+      detalle: (p.franjas ? r0(p.franjas.resto * 100) + '% del consumo es de día' : 'Sin franjas horarias en las facturas: se supone la mitad del consumo de día') + '. Una instalación de ~' + kwp + ' kWp generaría unos ' + fmt(gen / 1000) + ' MWh/año (' + r0(gen / (p.consumo_anual_kwh || 1) * 100) + '% del consumo), casi todo para autoconsumo; el excedente se inyecta a la red como usuario-generador (Ley 27.424).',
+      accion: 'Eticorp cotiza la instalación en compra conjunta con otros clientes (equipos e instalación en bloque). Verificar la adhesión provincial y el trámite con ' + String(p.distribuidora || 'la distribuidora').replace(/\.+$/, '') + '.',
+      ahorro_anual: p.precio_energia_kwh ? r0(gen * p.precio_energia_kwh) : 0,
+      inversion: 'Media (a cotizar)', supuesto: P.solar_kwh_kwp + ' kWh/kWp por año; ahorro sobre el cargo de energía, sin contar los impuestos que también bajan.'
+    });
+  }
+  // Camino al pool para los que no llegan a 300 kW
+  if (pool.elegibilidad !== 'Elegible') {
+    O.push({
+      tipo: 'Pool', titulo: 'Reserva de lugar en el pool de Eticorp',
+      detalle: 'Hoy demanda ' + fmt(kw) + ' kW por punto y la compra directa en el mercado mayorista pide ' + P.umbral_gudi_kw + ' kW por punto (Res. SE 400/2025). Queda registrado con su perfil: si suma potencia, unifica suministros en el mismo predio o cambia la norma, entra en el próximo cierre.',
+      accion: 'Sumarlo sin costo a la lista del pool y revisar el perfil cada 6 meses con sus facturas.',
+      ahorro_anual: 0, inversion: 'Ninguna'
+    });
+  }
+  // Datos que faltan para medir la palanca de potencia
+  if (!(pc > 0) && kw > 0) {
+    O.push({ tipo: 'Gestión', titulo: 'Revisión de la potencia contratada', detalle: 'Las facturas no muestran la potencia contratada y la demanda máxima varió entre ' + fmt(Math.min.apply(null, p.meses.map(function (m) { return m.kw || kw; }))) + ' y ' + fmt(kw) + ' kW: puede estar pagando potencia de más o multas por exceso.', accion: 'Eticorp pide el dato a la distribuidora y calcula la potencia justa con el pico estacional.', ahorro_anual: 0, inversion: 'Ninguna' });
+  }
+  return O;
+}
+
 // ---------- Gas (perfil simple) ----------
 function perfilGas(fs, P) {
   fs.sort(function (a, b) { return a.mes < b.mes ? -1 : 1; });
@@ -360,7 +402,7 @@ function perfilGas(fs, P) {
   if (cat && corr < cat) M.push({ palanca: 'Tarifa', titulo: 'Recategorizar el gas a SGP' + corr, detalle: 'Está en SGP' + cat + ' con ' + fmt(anual) + ' m³ al año: corresponde SGP' + corr + '.', accion: 'Solicitar la recategorización.', ahorro_anual: r0(importe_anual * 0.08), inversion: 'Ninguna', plazo: 'Inmediato' });
   var rcap = suma(fs.map(function (f) { return f.rex * f.k; }));
   if (rcap > 0) M.push({ palanca: 'Potencia', titulo: 'Ajustar la capacidad reservada', detalle: 'Se pagaron $ ' + fmt(rcap) + ' por exceso sobre la capacidad reservada.', accion: 'Ajustar la capacidad al consumo real de invierno.', ahorro_anual: r0(rcap * 12 / n), inversion: 'Ninguna', plazo: 'Inmediato' });
-  return { perfil: { meses_analizados: n, anualizado: n < 12, tarifa: tar, consumo_anual_m3: r0(anual), importe_anual: r0(importe_anual), estacionalidad: { indices: indices, tipo: (indices['invierno'] || 0) > 1.2 ? 'Pico de invierno (calefacción)' : 'Parejo' }, meses: meses }, mejoras: M, pool: null };
+  return { perfil: { meses_analizados: n, anualizado: n < 12, tarifa: tar, consumo_anual_m3: r0(anual), importe_anual: r0(importe_anual), estacionalidad: { indices: indices, tipo: (indices['invierno'] || 0) > 1.2 ? 'Pico de invierno (calefacción)' : 'Parejo' }, meses: meses }, mejoras: M, pool: null, ofertas: [{ tipo: 'Gestión', titulo: 'Revisión de la categoría y la capacidad de gas', detalle: 'Consumo anual de ' + fmt(anual) + ' m³ en ' + (tar || 'su categoría') + '.', accion: 'Eticorp revisa cada factura de gas contra la categoría y la capacidad reservada y gestiona los reclamos.', ahorro_anual: 0, inversion: 'Ninguna' }] };
 }
 
 // ---------- Análisis completo ----------
@@ -375,6 +417,12 @@ function analizar(lista, cliente, P) {
     r.servicio = s; r.suministro = fs[0].suministro; r.distribuidora = fs[0].distribuidora; r.titular = fs[0].titular;
     return r;
   });
+  // Varios suministros del mismo titular que juntos pasan los 300 kW: unificarlos abre el pool
+  var elecS = suministros.filter(function (s) { return s.servicio === 'electricidad'; });
+  var sumaKw = suma(elecS.map(function (s) { return s.perfil.demanda_maxima_kw; }));
+  if (elecS.length > 1 && sumaKw >= P.umbral_gudi_kw && elecS.every(function (s) { return s.perfil.demanda_maxima_kw < P.umbral_gudi_kw; })) {
+    elecS[0].ofertas.unshift({ tipo: 'Pool', titulo: 'Unificar suministros para entrar al pool', detalle: 'Entre los ' + elecS.length + ' suministros suman ' + fmt(sumaKw) + ' kW, pero el umbral es por punto. Si están en el mismo predio, unificarlos en un solo punto de ' + P.umbral_gudi_kw + ' kW o más permite comprar en el mercado mayorista.', accion: 'Eticorp evalúa con la distribuidora la unificación y el costo de la obra.', ahorro_anual: 0, inversion: 'A evaluar' });
+  }
   var mejoras = [];
   suministros.forEach(function (s) { s.mejoras.forEach(function (m) { mejoras.push(Object.assign({ suministro: s.suministro, servicio: s.servicio }, m)); }); });
   var ahorroMejoras = suma(mejoras.map(function (m) { return m.ahorro_anual; }));
@@ -394,7 +442,9 @@ function analizar(lista, cliente, P) {
       ahorro_mejoras_anual: r0(ahorroMejoras), ahorro_pool_anual: r0(ahorroPool),
       ahorro_total_anual: r0(ahorroMejoras + ahorroPool), recupero_unico: r0(recupero),
       pct_sobre_factura: importeAnual ? r2((ahorroMejoras + ahorroPool) / importeAnual * 100) : 0,
-      demanda_total_kw: kwTotal
+      demanda_total_kw: kwTotal,
+      ofertas: suma(suministros.map(function (s) { return (s.ofertas || []).length; })),
+      ahorro_solar_anual: r0(suma(suministros.map(function (s) { return suma((s.ofertas || []).filter(function (o) { return o.tipo === 'Solar'; }).map(function (o) { return o.ahorro_anual; })); })))
     },
     suministros: suministros, mejoras: mejoras,
     a_revisar: norm.revisar, duplicadas: norm.duplicadas
