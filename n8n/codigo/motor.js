@@ -12,7 +12,7 @@ var PARAM = {
   cos_phi_min: 0.95,
   pico_max: 0.35,             // más de 35% del consumo en pico activa la palanca de horarios
   corrimiento: 0.20,          // se supone mover el 20% del consumo pico a valle
-  desvio_costo: 0.25,         // un mes con $/kWh 25% sobre la mediana se marca para revisar
+  desvio_costo: 0.25,         // un mes con $/kWh de energía 25% sobre sus meses vecinos se marca para revisar
   umbral_gudi_kw: 300,        // compra directa en el MEM desde 300 kW por punto (Res. SE 400/2025)
   umbral_espera_kw: 100,      // entre 100 y 300 kW: lista de espera del pool
   // Ahorro de referencia sobre el componente energía, a validar con cotizaciones reales
@@ -47,7 +47,72 @@ function mesRef(d) {
   return '';
 }
 
+// Fecha AAAA-MM-DD o DD/MM/AA(AA) a milisegundos
+function fechaMs(x) {
+  var s = String(x || ''), m = s.match(/(20\d\d)[-\/.](\d{1,2})[-\/.](\d{1,2})/);
+  if (m) return Date.UTC(+m[1], +m[2] - 1, +m[3]);
+  m = s.match(/(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{2,4})/);
+  if (m) { var a = +m[3]; if (a < 100) a += 2000; return Date.UTC(a, +m[2] - 1, +m[1]); }
+  return 0;
+}
+function diasPeriodo(d) {
+  var n = num(d.dias);
+  if (n >= 10 && n <= 70) return n;
+  var a = fechaMs(d.periodo_desde), b = fechaMs(d.periodo_hasta);
+  var x = a && b ? Math.round((b - a) / 864e5) : 0;
+  return x >= 10 && x <= 70 ? x : 30;
+}
+// Factor de potencia: algunas facturas muestran tangente fi o porcentaje
+function cosPhi(v) {
+  v = num(v);
+  if (!v) return 0;
+  if (v > 1 && v <= 100) v = v / 100;
+  if (v > 0 && v < 0.5) v = 1 / Math.sqrt(1 + v * v);
+  return v > 0 && v <= 1 ? r2(v) : 0;
+}
+function soloDigitos(x) { return String(x || '').replace(/\D/g, '').replace(/^0+/, ''); }
+function textoClave(x) { return String(x || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
+
 // ---------- 1. Normalizar y agrupar ----------
+// Une facturas del mismo punto aunque el LLM lea el número distinto algún mes:
+// 1) mismo servicio y (mismo nro de suministro o mismo nro de cliente);
+// 2) grupos con igual titular, distribuidora y potencia contratada, sin meses en común.
+function agrupar(fs) {
+  var padre = fs.map(function (_, i) { return i; });
+  function raiz(i) { while (padre[i] !== i) { padre[i] = padre[padre[i]]; i = padre[i]; } return i; }
+  function unir(a, b) { a = raiz(a); b = raiz(b); if (a !== b) padre[b] = a; }
+  var porId = {};
+  fs.forEach(function (f, i) {
+    [f.id_sum && 's' + f.id_sum, f.id_cli && 'c' + f.id_cli].forEach(function (k) {
+      if (!k) return; k = f.servicio + k;
+      if (porId[k] === undefined) porId[k] = i; else unir(porId[k], i);
+    });
+  });
+  function grupos() { var g = {}; fs.forEach(function (f, i) { var r = raiz(i); (g[r] = g[r] || []).push(i); }); return g; }
+  function firma(i) { var f = fs[i]; return f.servicio + '|' + textoClave(f.titular) + '|' + textoClave(f.distribuidora) + '|' + Math.round(f.pc); }
+  var cambio = true;
+  while (cambio) {
+    cambio = false;
+    var g = grupos(), ks = Object.keys(g);
+    for (var a = 0; a < ks.length && !cambio; a++) for (var b = a + 1; b < ks.length && !cambio; b++) {
+      var A = g[ks[a]], B = g[ks[b]];
+      if (firma(A[0]) !== firma(B[0]) || !textoClave(fs[A[0]].titular)) continue;
+      var mesesA = {}; A.forEach(function (i) { mesesA[fs[i].mes] = 1; });
+      if (B.some(function (i) { return mesesA[fs[i].mes]; })) continue;
+      unir(+ks[a], +ks[b]); cambio = true;
+    }
+  }
+  // Nombre del grupo: el número de suministro más repetido
+  var g2 = grupos();
+  Object.keys(g2).forEach(function (r) {
+    var cuenta = {};
+    g2[r].forEach(function (i) { var n = fs[i].suministro; cuenta[n] = (cuenta[n] || 0) + 1; });
+    var nombre = Object.keys(cuenta).sort(function (x, y) { return cuenta[y] - cuenta[x]; })[0];
+    g2[r].forEach(function (i) { fs[i].grupo = r; fs[i].suministro = nombre; });
+  });
+}
+
+
 function normalizar(lista, P) {
   var ok = [], revisar = [];
   lista.forEach(function (it) {
@@ -55,30 +120,35 @@ function normalizar(lista, P) {
     var serv = String(d.servicio || 'electricidad').toLowerCase().indexOf('gas') >= 0 ? 'gas' : 'electricidad';
     var mes = mesRef(d);
     var conf = Math.max(0, Math.min(1, num(d.confianza)));
-    var dias = num(d.dias) || 30;
+    var dias = diasPeriodo(d);
     var f = {
       archivo: it.archivo || '', link: it.link || '', servicio: serv, mes: mes,
       suministro: String(d.punto_suministro || d.nro_cliente || 'principal').replace(/\s+/g, ''),
+      id_sum: soloDigitos(d.punto_suministro), id_cli: soloDigitos(d.nro_cliente),
       distribuidora: d.distribuidora || '', titular: d.titular || '', cuit: d.cuit || '', tarifa: String(d.tarifa || '').toUpperCase(),
       dias: dias, k: 30 / dias,
       pc: num(d.potencia_contratada_kw), pr: num(d.potencia_registrada_kw),
       kwh: num(d.energia_kwh_total), pico: num(d.energia_pico_kwh), valle: num(d.energia_valle_kwh), resto: num(d.energia_resto_kwh),
       pp: num(d.precio_pico), pv: num(d.precio_valle), pres: num(d.precio_resto),
       cargo_energia: num(d.cargo_energia_total), pkw: num(d.cargo_potencia_unit), cargo_potencia: num(d.cargo_potencia_total),
-      cos: num(d.cos_phi), kvarh: num(d.energia_reactiva_kvarh),
+      cos: cosPhi(d.cos_phi), kvarh: num(d.energia_reactiva_kvarh),
       rfp: num(d.recargo_factor_potencia), rex: num(d.recargo_exceso_potencia),
       impuestos: num(d.impuestos_total), importe: num(d.importe_total),
       estimada: d.lectura_estimada === true || String(d.lectura_estimada).toLowerCase() === 'true',
       m3: num(d.consumo_m3), conf: conf
     };
     if (!f.kwh && f.pico + f.valle + f.resto > 0) f.kwh = f.pico + f.valle + f.resto;
+    // Sin cargo unitario de potencia: se deduce del total cobrado por potencia
+    if (!f.pkw && f.cargo_potencia > 0 && f.pc > 0) f.pkw = r2(f.cargo_potencia / f.pc);
     var motivo = !it.leida ? 'No se pudo leer el archivo' : conf < P.umbral_conf ? 'Lectura con confianza baja (' + conf.toFixed(2) + ')' : !mes ? 'No se identificó el mes de la factura' : (serv === 'electricidad' ? !f.kwh : !f.m3) ? 'No se encontró el consumo' : '';
     if (motivo) revisar.push({ archivo: f.archivo, link: f.link, motivo: motivo }); else ok.push(f);
   });
+  // Agrupar por punto de suministro: mismo número de suministro o mismo número de cliente
+  agrupar(ok);
   // Duplicados: mismo suministro, servicio y mes
   var vistos = {}, unicas = [], duplicadas = [];
   ok.forEach(function (f) {
-    var key = f.servicio + '|' + f.suministro + '|' + f.mes;
+    var key = f.servicio + '|' + f.grupo + '|' + f.mes;
     if (vistos[key]) duplicadas.push({ archivo: f.archivo, igual_a: vistos[key].archivo, mes: f.mes, mismo_importe: Math.abs(vistos[key].importe - f.importe) < 1 });
     else { vistos[key] = f; unicas.push(f); }
   });
@@ -212,15 +282,22 @@ function perfilElectrico(fs, P) {
     });
   }
   // 3.5 Errores y desvíos
-  var med = mediana(precios);
-  var raros = meses.filter(function (m) { return med && m.precio_kwh > med * (1 + P.desvio_costo); });
+  // Se compara el $/kWh de energía (sin el cargo fijo de potencia, que pesa más en los meses de poco consumo)
+  // contra los meses vecinos (dos antes y dos después), para no confundir aumentos de tarifa con errores.
+  var pe = fs.map(function (f) { return f.kwh ? (f.cargo_energia > 0 ? f.cargo_energia : f.importe) / f.kwh : 0; });
+  var raros = [];
+  meses.forEach(function (m, i) {
+    var vec = pe.slice(Math.max(0, i - 2), i).concat(pe.slice(i + 1, i + 3)).filter(Boolean);
+    var ref = vec.length >= 2 ? mediana(vec) : 0;
+    if (ref && pe[i] > ref * (1 + P.desvio_costo)) raros.push({ etiqueta: m.etiqueta, precio_kwh: r2(pe[i]), ref: ref, kwh: fs[i].kwh });
+  });
   var estimadas = meses.filter(function (m) { return m.estimada; });
   if (raros.length || estimadas.length) {
     M.push({
       palanca: 'Errores', titulo: 'Revisar facturas con desvíos',
-      detalle: (estimadas.length ? estimadas.length + ' factura(s) con lectura estimada (' + estimadas.map(function (m) { return m.etiqueta; }).join(', ') + '). ' : '') + (raros.length ? 'Meses con $/kWh muy por encima de lo normal: ' + raros.map(function (m) { return m.etiqueta + ' ($ ' + m.precio_kwh + ')'; }).join(', ') + '.' : ''),
+      detalle: (estimadas.length ? estimadas.length + ' factura(s) con lectura estimada (' + estimadas.map(function (m) { return m.etiqueta; }).join(', ') + '). ' : '') + (raros.length ? 'Meses con $/kWh de energía muy por encima de los meses vecinos: ' + raros.map(function (m) { return m.etiqueta + ' ($ ' + m.precio_kwh + ')'; }).join(', ') + '.' : ''),
       accion: 'Reclamar a la distribuidora la refacturación con lectura real y revisar los conceptos de esos meses.',
-      ahorro_anual: 0, recupero_unico: r0(suma(raros.map(function (m) { return (m.precio_kwh - med) * m.kwh; }))), inversion: 'Ninguna', plazo: 'Inmediato'
+      ahorro_anual: 0, recupero_unico: r0(suma(raros.map(function (m) { return (m.precio_kwh - m.ref) * m.kwh; }))), inversion: 'Ninguna', plazo: 'Inmediato'
     });
   }
   // 3.6 Estacionalidad
@@ -291,7 +368,7 @@ function analizar(lista, cliente, P) {
   P = P || PARAM;
   var norm = normalizar(lista, P);
   var grupos = {};
-  norm.facturas.forEach(function (f) { var k = f.servicio + '|' + f.suministro; (grupos[k] = grupos[k] || []).push(f); });
+  norm.facturas.forEach(function (f) { var k = f.servicio + '|' + f.grupo; (grupos[k] = grupos[k] || []).push(f); });
   var suministros = Object.keys(grupos).map(function (k) {
     var fs = grupos[k], s = fs[0].servicio;
     var r = s === 'gas' ? perfilGas(fs, P) : perfilElectrico(fs, P);
