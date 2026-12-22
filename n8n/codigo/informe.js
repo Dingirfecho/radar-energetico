@@ -38,15 +38,18 @@ function informeHTML(R, fecha) {
     var mej = s.mejoras.length ? '<table><tr><th>Mejora</th><th>Qué vimos</th><th>Qué hacer</th><th>Ahorro anual</th><th>Inversión</th></tr>' + s.mejoras.map(function (m) {
       return '<tr><td><b>' + esc(m.titulo) + '</b><br><small>' + esc(m.palanca) + ' · ' + esc(m.plazo) + '</small></td><td>' + esc(m.detalle) + '</td><td>' + esc(m.accion) + '</td><td class="num">' + (m.recupero_unico ? $(m.recupero_unico) + '<br><small>recupero único</small>' : $(m.ahorro_anual)) + '</td><td>' + esc(m.inversion) + '</td></tr>';
     }).join('') + '</table>' : '<p>No encontramos mejoras en las facturas de este suministro.</p>';
-    var pool = s.pool ? '<div class="pool ' + (s.pool.elegibilidad === 'Elegible' ? 'ok' : '') + '"><h3>Pool recomendado: ' + esc(s.pool.nombre) + '</h3>' +
+    var pool = s.pool ? '<div class="pool ' + (s.pool.elegibilidad === 'Elegible' ? 'ok' : '') + '"><h3>' + (s.pool.elegibilidad === 'Elegible' ? 'Pool recomendado: ' : 'Pool que mejor calza con su perfil: ') + esc(s.pool.nombre) + '</h3>' +
       '<p><b>' + esc(s.pool.elegibilidad) + '.</b> ' + esc(s.pool.motivo_elegibilidad) + '</p>' +
       '<p>' + esc(s.pool.por_que) + '</p>' +
       '<p>Volumen a contratar: <b>' + n(s.pool.volumen_contrato_mwh) + ' MWh/año</b> (bloque de ~' + n(s.pool.potencia_bloque_kw) + ' kW). Alternativa: ' + esc(s.pool.alternativa) + '.</p>' +
       (s.pool.ahorro_anual_estimado ? '<p>Ahorro estimado: <b>' + $(s.pool.ahorro_anual_estimado) + ' por año</b>. <small>' + esc(s.pool.supuesto) + '</small></p>' : '') +
       '<p class="puntajes">Ajuste del perfil: Base ' + s.pool.puntajes.base + ' · Renovable ' + s.pool.puntajes.renovable + ' · Mixto ' + s.pool.puntajes.mixto + ' (sobre 100)</p></div>' : '';
+    var oferta = (s.ofertas || []).length ? '<div class="oferta"><h3>Qué le ofrece Eticorp</h3><table><tr><th>Oferta</th><th>Por qué</th><th>Próximo paso</th><th>Ahorro anual</th><th>Inversión</th></tr>' + s.ofertas.map(function (o) {
+      return '<tr><td><b>' + esc(o.titulo) + '</b><br><small>' + esc(o.tipo) + '</small></td><td>' + esc(o.detalle) + (o.supuesto ? '<br><small>' + esc(o.supuesto) + '</small>' : '') + '</td><td>' + esc(o.accion) + '</td><td class="num">' + (o.ahorro_anual ? $(o.ahorro_anual) : '<small>a definir</small>') + '</td><td>' + esc(o.inversion) + '</td></tr>';
+    }).join('') + '</table></div>' : '';
     return '<section><h2>' + (s.servicio === 'gas' ? 'Gas' : 'Electricidad') + ' · suministro ' + esc(s.suministro) + '</h2><p class="sub">' + esc(s.distribuidora) + ' · tarifa ' + esc(p.tarifa) + ' · ' + p.meses_analizados + ' meses analizados</p>' +
       '<div class="kpis">' + kpis + '</div>' + grafico(p.meses, s.servicio === 'gas' ? 'm3' : 'kwh', s.servicio === 'gas' ? 'm³' : 'kWh') + est + franjas + tend +
-      '<h3>Plan de ahorro</h3>' + mej + pool + '</section>';
+      '<h3>Plan de ahorro</h3>' + mej + pool + oferta + '</section>';
   }).join('');
 
   var avisos = '';
@@ -65,10 +68,11 @@ function informeHTML(R, fecha) {
     '.total{display:flex;flex-wrap:wrap;gap:12px;margin-top:20px}.total .kpi{background:#fff;border:1px solid #D5DDEA}.total .kpi.big b{color:#0F148A;font-size:26px}' +
     'table{width:100%;border-collapse:collapse;font-size:14px}th{background:#214478;color:#fff;text-align:left;padding:8px}td{border-bottom:1px solid #E3E8F1;padding:8px;vertical-align:top}td.num{white-space:nowrap;font-weight:600}' +
     '.pool{margin-top:18px;border-left:6px solid #7A8CA8;background:#F4F6FA;border-radius:10px;padding:14px 18px}.pool.ok{border-color:#4FA37B}.pool h3{margin:0 0 6px}.puntajes{color:#55607A;font-size:13px}' +
-    '.ley{font-size:12px;color:#55607A}.ley span{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 4px 0 10px}.avisos{border-color:#F2B544}footer{color:#55607A;font-size:13px;margin:28px 0;text-align:center}small{color:#55607A}</style></head><body><main>' +
+    '.ley{font-size:12px;color:#55607A}.ley span{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 4px 0 10px}.avisos{border-color:#F2B544}.oferta{margin-top:18px;border:2px solid #0F148A;border-radius:12px;padding:14px 18px}.oferta h3{margin:0 0 8px}footer{color:#55607A;font-size:13px;margin:28px 0;text-align:center}small{color:#55607A}</style></head><body><main>' +
     '<header><h1>Radar Energético</h1><p>' + esc(R.cliente) + (R.cuit ? ' · CUIT ' + esc(R.cuit) : '') + ' · ' + esc(fecha || '') + '</p></header>' +
     '<div class="total"><div class="kpi big"><b>' + $(r.ahorro_total_anual) + '</b><span>ahorro anual estimado (' + n(r.pct_sobre_factura, 1) + '% del gasto)</span></div>' +
     '<div class="kpi"><b>' + $(r.ahorro_mejoras_anual) + '</b><span>mejoras en la factura</span></div><div class="kpi"><b>' + $(r.ahorro_pool_anual) + '</b><span>pool de energía</span></div>' +
+    (r.ahorro_solar_anual ? '<div class="kpi"><b>' + $(r.ahorro_solar_anual) + '</b><span>más con generación solar (con inversión)</span></div>' : '') +
     (r.recupero_unico ? '<div class="kpi"><b>' + $(r.recupero_unico) + '</b><span>a reclamar por errores (único)</span></div>' : '') +
     '<div class="kpi"><b>' + r.facturas_analizadas + ' de ' + r.facturas_recibidas + '</b><span>facturas analizadas · ' + r.suministros + ' suministro(s)</span></div></div>' +
     bloques + avisos +

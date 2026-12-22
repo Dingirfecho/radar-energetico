@@ -48,6 +48,23 @@ El workflow vive solo en n8n (no se versiona acá). El nodo **Perfil, mejoras y 
 - Los días del período salen de las fechas si la factura no los trae.
 - Un mes se marca como desvío si su $/kWh de energía supera en 25% a sus meses vecinos (así los aumentos de tarifa no cuentan como errores).
 
+## Oferta Eticorp (siempre hay una)
+
+Cada informe termina con "Qué le ofrece Eticorp", también para clientes de menos de 300 kW o sin mejoras:
+
+- **300 kW o más por punto:** el pool (compra en el mercado mayorista, Res. SE 400/2025).
+- **Generación solar propia** (usuario-generador, Ley 27.424, hasta 300 kW y hasta la potencia contratada), cotizada en compra conjunta.
+- **Reserva de lugar en el pool** para los que no llegan a 300 kW.
+- **Unificar suministros** si el mismo titular suma 300 kW entre varios puntos.
+- **Revisión de la potencia contratada** si las facturas no la muestran.
+
+Si falta un dato, el ahorro queda "a definir": no se inventa.
+
+## Correrlo
+
+- **Formulario:** `https://fedeandino.app.n8n.cloud/form/radar-energetico` (con el workflow publicado). Se completa el cliente y el link de la carpeta; el informe aparece en la misma carpeta en 1 a 3 minutos.
+- **API:** el `POST` de arriba.
+
 ## Probar sin n8n
 
 ```
@@ -62,4 +79,5 @@ Los valores de referencia están en `PARAM` (motor.js) y se cambian ahí:
 - Ahorro del pool sobre el componente energía: Base 15%, Renovable 10%, Mixto 12%. Reemplazar por cotizaciones reales.
 - Precio del kW: el unitario de la factura; si no figura, cargo total de potencia ÷ potencia contratada; si tampoco, $ 8.500 por kW-mes de referencia.
 - Corrimiento de consumo pico a valle: 20%.
+- Solar: 1.500 kWh por kWp al año y cobertura del 60% del consumo diurno; ahorro solo sobre el cargo de energía.
 - Umbrales: 300 kW para comprar en el mercado mayorista, 100 kW para la lista de espera, coseno fi mínimo 0,95.
