@@ -23,7 +23,7 @@ El cliente comparte una carpeta de Google Drive con 12 o más facturas de luz o 
 ## Cómo se usa
 
 ```
-POST https://fedeandino.app.n8n.cloud/webhook/radar-energetico
+POST https://fedeandino.app.n8n.cloud/webhook/radar-energetico-api
 { "cliente": "Nombre de la empresa", "carpeta": "https://drive.google.com/drive/folders/..." }
 ```
 
@@ -47,6 +47,7 @@ El workflow vive solo en n8n (no se versiona acá). El nodo **Perfil, mejoras y 
 - Si la factura muestra tangente fi o porcentaje, se convierte a coseno fi.
 - Los días del período salen de las fechas si la factura no los trae.
 - Un mes se marca como desvío si su $/kWh de energía supera en 25% a sus meses vecinos (así los aumentos de tarifa no cuentan como errores).
+- Si el LLM no responde a un archivo (por ejemplo, un timeout por alta demanda), el workflow lo reintenta de a uno antes de armar el informe. Solo queda "Para revisar" si falla también el reintento.
 
 ## Oferta Eticorp (siempre hay una)
 
@@ -59,6 +60,10 @@ Cada informe termina con "Qué le ofrece Eticorp", también para clientes de men
 - **Revisión de la potencia contratada** si las facturas no la muestran.
 
 Si falta un dato, el ahorro queda "a definir": no se inventa.
+
+El encabezado del informe muestra primero el **ahorro anual que le ofrece Eticorp**: mejoras + pool + solar (el solar aclara que requiere inversión). Las tarjetas en $ 0 no se muestran.
+
+**Picos de demanda:** si la factura no trae la potencia contratada y cobra la potencia según la demanda registrada de cada mes ($/kW parejo en los últimos 6 meses), se propone bajar un 10% el pico en los meses que superan la mediana, con el $/kW de las últimas facturas.
 
 ## Correrlo
 

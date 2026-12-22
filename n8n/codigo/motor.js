@@ -12,6 +12,7 @@ var PARAM = {
   cos_phi_min: 0.95,
   pico_max: 0.35,             // más de 35% del consumo en pico activa la palanca de horarios
   corrimiento: 0.20,          // se supone mover el 20% del consumo pico a valle
+  recorte_pico: 0.10,         // gestión de demanda: meta de bajar 10% el pico en los meses más altos
   desvio_costo: 0.25,         // un mes con $/kWh de energía 25% sobre sus meses vecinos se marca para revisar
   umbral_gudi_kw: 300,        // compra directa en el MEM desde 300 kW por punto (Res. SE 400/2025)
   umbral_espera_kw: 100,      // entre 100 y 300 kW: lista de espera del pool
@@ -291,6 +292,27 @@ function perfilElectrico(fs, P) {
       ahorro_anual: r0(tPico * (12 / n) * P.corrimiento * (ppm - pvm)), inversion: 'Ninguna', plazo: '1 mes'
     });
   }
+  // 3.4b Picos de demanda: si la factura no trae potencia contratada y cobra la potencia según
+  // la demanda registrada de cada mes ($/kW parejo en los últimos meses), bajar los picos ahorra en cada factura.
+  if (!(pc > 0)) {
+    var fd = fs.slice(-12).filter(function (f) { return f.pr > 0 && f.cargo_potencia > 0; });
+    var rec = fd.slice(-6), ratios = rec.map(function (f) { return f.cargo_potencia / f.pr; });
+    var mr = prom(ratios), cv = mr ? Math.sqrt(prom(ratios.map(function (x) { return (x - mr) * (x - mr); }))) / mr : 1;
+    var prs = rec.map(function (f) { return f.pr; });
+    var varia = prs.length && Math.max.apply(null, prs) > Math.min.apply(null, prs) * 1.1;
+    if (fd.length >= 6 && cv < 0.12 && varia) {
+      var pkwReg = mediana(fd.slice(-3).map(function (f) { return f.cargo_potencia / f.pr; }));
+      var medKw = mediana(fd.map(function (f) { return f.pr; }));
+      var altos = fd.filter(function (f) { return f.pr > medKw; });
+      var kwEv = suma(altos.map(function (f) { return Math.min(f.pr - medKw, f.pr * P.recorte_pico); }));
+      if (kwEv > 0) M.push({
+        palanca: 'Potencia', titulo: 'Bajar los picos de demanda',
+        detalle: 'La factura cobra la potencia según la demanda registrada de cada mes (hoy unos $ ' + fmt(pkwReg) + ' por kW). En ' + altos.length + ' de ' + fd.length + ' meses la demanda pasó la mediana de ' + fmt(medKw) + ' kW, con un máximo de ' + fmt(Math.max.apply(null, altos.map(function (f) { return f.pr; }))) + ' kW.',
+        accion: 'Escalonar el arranque de los equipos grandes (frío, compresores, bombas) y fijar un límite de demanda. Meta: bajar un ' + r0(P.recorte_pico * 100) + '% el pico en esos meses.',
+        ahorro_anual: r0(kwEv * pkwReg * 12 / fd.length), inversion: 'Baja', plazo: '1 a 2 meses'
+      });
+    }
+  }
   // 3.5 Errores y desvíos
   // Se compara el $/kWh de energía (sin el cargo fijo de potencia, que pesa más en los meses de poco consumo)
   // contra los meses vecinos (dos antes y dos después), para no confundir aumentos de tarifa con errores.
@@ -439,7 +461,7 @@ function analizar(lista, cliente, P) {
   var kwTotal = suma(elec.map(function (s) { return s.perfil.demanda_maxima_kw; }));
   var titular = (suministros[0] || {}).titular || '';
   var estado = !norm.facturas.length ? 'Sin facturas legibles' : norm.revisar.length ? 'Revisar' : suministros.some(function (s) { return s.perfil.meses_analizados < 12; }) ? 'Informe parcial' : 'Informe listo';
-  return {
+  var res = {
     cliente: cliente || titular, titular: titular, cuit: (norm.facturas[0] || {}).cuit || '',
     estado: estado,
     resumen: {
@@ -447,6 +469,7 @@ function analizar(lista, cliente, P) {
       suministros: suministros.length, importe_anual: r0(importeAnual),
       ahorro_mejoras_anual: r0(ahorroMejoras), ahorro_pool_anual: r0(ahorroPool),
       ahorro_total_anual: r0(ahorroMejoras + ahorroPool), recupero_unico: r0(recupero),
+      ahorro_ofrecido_anual: 0, pct_ofrecido: 0,
       pct_sobre_factura: importeAnual ? r2((ahorroMejoras + ahorroPool) / importeAnual * 100) : 0,
       demanda_total_kw: kwTotal,
       ofertas: suma(suministros.map(function (s) { return (s.ofertas || []).length; })),
@@ -455,6 +478,11 @@ function analizar(lista, cliente, P) {
     suministros: suministros, mejoras: mejoras,
     a_revisar: norm.revisar, duplicadas: norm.duplicadas
   };
+  // Lo que se le ofrece al cliente: mejoras + pool + solar (el solar requiere inversión)
+  var rr = res.resumen;
+  rr.ahorro_ofrecido_anual = rr.ahorro_total_anual + rr.ahorro_solar_anual;
+  rr.pct_ofrecido = importeAnual ? r2(rr.ahorro_ofrecido_anual / importeAnual * 100) : 0;
+  return res;
 }
 
 if (typeof module !== 'undefined') module.exports = { analizar: analizar, PARAM: PARAM };
