@@ -33,14 +33,20 @@ La carpeta tiene que estar compartida con la cuenta de Google Drive que usa el f
 
 | Ruta | Qué es |
 | --- | --- |
-| `n8n/workflow.json` | El workflow exportado de n8n (importable). |
 | `n8n/codigo/motor.js` | Reglas de análisis: perfil, estacionalidad, mejoras y pool. Parámetros en `PARAM`. |
 | `n8n/codigo/informe.js` | Informe HTML con la marca Eticorp. |
 | `n8n/nodos/*.js` | Código de los otros nodos (preparar pedido, armar la lectura del LLM, cierre del nodo de análisis). |
-| `n8n/construir.js` | Arma el código del workflow con el SDK de n8n pegando el motor en el nodo. |
 | `pruebas/` | Facturas ficticias y scripts para probar el motor y el informe sin n8n. |
 
-El nodo **Perfil, mejoras y pool** de n8n contiene `motor.js` + `informe.js` + `nodos/perfil-final.js` tal cual. Si se cambia una regla, hay que cambiarla en los dos lados.
+El workflow vive solo en n8n (no se versiona acá). El nodo **Perfil, mejoras y pool** contiene `motor.js` + `informe.js` + `nodos/perfil-final.js` tal cual. Si se cambia una regla, hay que cambiarla en los dos lados.
+
+## Cómo lee las facturas
+
+- Un archivo puede traer una factura o varias (por ejemplo, un PDF con todo el año): el LLM devuelve una por período.
+- Las facturas se agrupan por punto de suministro: mismo número de suministro o de cliente. Si el LLM lee mal el número algún mes, se unen los grupos con igual titular, distribuidora y potencia contratada que no repiten meses.
+- Si la factura muestra tangente fi o porcentaje, se convierte a coseno fi.
+- Los días del período salen de las fechas si la factura no los trae.
+- Un mes se marca como desvío si su $/kWh de energía supera en 25% a sus meses vecinos (así los aumentos de tarifa no cuentan como errores).
 
 ## Probar sin n8n
 
@@ -54,6 +60,6 @@ node pruebas/probar-informe.js   # genera pruebas/informe-ejemplo.html
 Los valores de referencia están en `PARAM` (motor.js) y se cambian ahí:
 
 - Ahorro del pool sobre el componente energía: Base 15%, Renovable 10%, Mixto 12%. Reemplazar por cotizaciones reales.
-- Precio de referencia del kW si la factura no lo trae: $ 8.500 por kW-mes.
+- Precio del kW: el unitario de la factura; si no figura, cargo total de potencia ÷ potencia contratada; si tampoco, $ 8.500 por kW-mes de referencia.
 - Corrimiento de consumo pico a valle: 20%.
 - Umbrales: 300 kW para comprar en el mercado mayorista, 100 kW para la lista de espera, coseno fi mínimo 0,95.
