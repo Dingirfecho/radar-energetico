@@ -63,7 +63,7 @@ Si falta un dato, el ahorro queda "a definir": no se inventa.
 
 El encabezado del informe muestra primero el **ahorro anual que le ofrece Eticorp**: mejoras + pool + solar (el solar aclara que requiere inversión). Las tarjetas en $ 0 no se muestran.
 
-**Picos de demanda:** si la factura no trae la potencia contratada y cobra la potencia según la demanda registrada de cada mes ($/kW parejo en los últimos 6 meses), se propone bajar un 10% el pico en los meses que superan la mediana, con el $/kW de las últimas facturas.
+**Picos de demanda:** si la factura no trae la potencia contratada y lo cobrado por potencia sigue a la demanda registrada de cada mes (correlación > 0,7 y $/kW parejo en los últimos 6 meses), se propone bajar un 10% el pico en los meses que superan la mediana, con el $/kW de las últimas facturas. Si no se puede confirmar cómo se cobra la potencia, se ofrece "Control de los picos de demanda" sin ahorro calculado.
 
 ## Correrlo
 
