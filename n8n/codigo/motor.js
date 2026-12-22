@@ -293,24 +293,34 @@ function perfilElectrico(fs, P) {
     });
   }
   // 3.4b Picos de demanda: si la factura no trae potencia contratada y cobra la potencia según
-  // la demanda registrada de cada mes ($/kW parejo en los últimos meses), bajar los picos ahorra en cada factura.
+  // la demanda registrada de cada mes (el cargo sigue a la demanda), bajar los picos ahorra en cada factura.
+  var extraO = [];
   if (!(pc > 0)) {
     var fd = fs.slice(-12).filter(function (f) { return f.pr > 0 && f.cargo_potencia > 0; });
     var rec = fd.slice(-6), ratios = rec.map(function (f) { return f.cargo_potencia / f.pr; });
     var mr = prom(ratios), cv = mr ? Math.sqrt(prom(ratios.map(function (x) { return (x - mr) * (x - mr); }))) / mr : 1;
-    var prs = rec.map(function (f) { return f.pr; });
+    var prs = rec.map(function (f) { return f.pr; }), cps = rec.map(function (f) { return f.cargo_potencia; });
     var varia = prs.length && Math.max.apply(null, prs) > Math.min.apply(null, prs) * 1.1;
-    if (fd.length >= 6 && cv < 0.12 && varia) {
+    // Correlación entre la demanda registrada y lo cobrado por potencia: si el cargo sigue a la demanda, se cobra por kW registrado
+    var mp = prom(prs), mc = prom(cps);
+    var cov = prom(rec.map(function (f) { return (f.pr - mp) * (f.cargo_potencia - mc); }));
+    var sp = Math.sqrt(prom(prs.map(function (x) { return (x - mp) * (x - mp); }))), sc = Math.sqrt(prom(cps.map(function (x) { return (x - mc) * (x - mc); })));
+    var corr = sp && sc ? cov / (sp * sc) : 0;
+    var medKw = mediana(fd.map(function (f) { return f.pr; }));
+    var altos = fd.filter(function (f) { return f.pr > medKw; });
+    var maxAlto = altos.length ? Math.max.apply(null, altos.map(function (f) { return f.pr; })) : 0;
+    if (fd.length >= 6 && varia && cv < 0.12 && corr > 0.7) {
       var pkwReg = mediana(fd.slice(-3).map(function (f) { return f.cargo_potencia / f.pr; }));
-      var medKw = mediana(fd.map(function (f) { return f.pr; }));
-      var altos = fd.filter(function (f) { return f.pr > medKw; });
       var kwEv = suma(altos.map(function (f) { return Math.min(f.pr - medKw, f.pr * P.recorte_pico); }));
       if (kwEv > 0) M.push({
         palanca: 'Potencia', titulo: 'Bajar los picos de demanda',
-        detalle: 'La factura cobra la potencia según la demanda registrada de cada mes (hoy unos $ ' + fmt(pkwReg) + ' por kW). En ' + altos.length + ' de ' + fd.length + ' meses la demanda pasó la mediana de ' + fmt(medKw) + ' kW, con un máximo de ' + fmt(Math.max.apply(null, altos.map(function (f) { return f.pr; }))) + ' kW.',
+        detalle: 'La factura cobra la potencia según la demanda registrada de cada mes (hoy unos $ ' + fmt(pkwReg) + ' por kW). En ' + altos.length + ' de ' + fd.length + ' meses la demanda pasó la mediana de ' + fmt(medKw) + ' kW, con un máximo de ' + fmt(maxAlto) + ' kW.',
         accion: 'Escalonar el arranque de los equipos grandes (frío, compresores, bombas) y fijar un límite de demanda. Meta: bajar un ' + r0(P.recorte_pico * 100) + '% el pico en esos meses.',
         ahorro_anual: r0(kwEv * pkwReg * 12 / fd.length), inversion: 'Baja', plazo: '1 a 2 meses'
       });
+    } else if (regs.length >= 6 && kw_max > kw_p50 * 1.1) {
+      // No se puede medir cuánto cobra por kW, pero el pico existe: se ofrece igual, sin inventar el ahorro
+      extraO.push({ tipo: 'Gestión', titulo: 'Control de los picos de demanda', detalle: 'La demanda máxima sube a ' + fmt(kw_max) + ' kW en algunos meses, contra una mediana de ' + fmt(kw_p50) + ' kW. Con la factura sola no se puede ver si la potencia se cobra por la demanda de cada mes o por el máximo del año.', accion: 'Eticorp confirma con la distribuidora cómo se factura la potencia y propone escalonar el arranque de los equipos grandes y fijar un límite de demanda.', ahorro_anual: 0, inversion: 'Baja' });
     }
   }
   // 3.5 Errores y desvíos
@@ -340,7 +350,7 @@ function perfilElectrico(fs, P) {
 
   // ---------- 4. Pool ----------
   var pool = recomendarPool(perfil, P);
-  return { perfil: perfil, mejoras: M, pool: pool, ofertas: ofertasEticorp(perfil, pool, M, P) };
+  return { perfil: perfil, mejoras: M, pool: pool, ofertas: ofertasEticorp(perfil, pool, M, P).concat(extraO) };
 }
 
 function recomendarPool(p, P) {
