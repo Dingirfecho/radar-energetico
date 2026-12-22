@@ -29,7 +29,7 @@ function informeHTML(R, fecha) {
     var kpis = s.servicio === 'gas'
       ? '<div class="kpi"><b>' + n(p.consumo_anual_m3) + ' m³</b><span>consumo anual</span></div><div class="kpi"><b>' + $(p.importe_anual) + '</b><span>gasto anual</span></div><div class="kpi"><b>' + esc(e.tipo) + '</b><span>estacionalidad</span></div>'
       : '<div class="kpi"><b>' + n(p.consumo_anual_mwh, 1) + ' MWh</b><span>consumo anual' + (p.anualizado ? ' (proyectado)' : '') + '</span></div>' +
-        '<div class="kpi"><b>' + n(p.demanda_maxima_kw) + ' kW</b><span>demanda máxima · contrata ' + n(p.potencia_contratada_kw) + '</span></div>' +
+        '<div class="kpi"><b>' + n(p.demanda_maxima_kw) + ' kW</b><span>demanda máxima · ' + (p.potencia_contratada_kw > 0 ? 'contrata ' + n(p.potencia_contratada_kw) + ' kW' : 'contratada: sin dato') + '</span></div>' +
         '<div class="kpi"><b>' + $(p.importe_anual) + '</b><span>gasto anual · ' + $(p.precio_medio_kwh) + '/kWh</span></div>' +
         '<div class="kpi"><b>' + n(p.factor_carga, 2) + '</b><span>factor de carga</span></div>';
     var franjas = p.franjas ? '<p><b>Franjas horarias:</b> pico ' + pct(p.franjas.pico) + ' · valle ' + pct(p.franjas.valle) + ' · resto ' + pct(p.franjas.resto) + '</p>' : '';
@@ -70,9 +70,12 @@ function informeHTML(R, fecha) {
     '.pool{margin-top:18px;border-left:6px solid #7A8CA8;background:#F4F6FA;border-radius:10px;padding:14px 18px}.pool.ok{border-color:#4FA37B}.pool h3{margin:0 0 6px}.puntajes{color:#55607A;font-size:13px}' +
     '.ley{font-size:12px;color:#55607A}.ley span{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 4px 0 10px}.avisos{border-color:#F2B544}.oferta{margin-top:18px;border:2px solid #0F148A;border-radius:12px;padding:14px 18px}.oferta h3{margin:0 0 8px}footer{color:#55607A;font-size:13px;margin:28px 0;text-align:center}small{color:#55607A}</style></head><body><main>' +
     '<header><h1>Radar Energético</h1><p>' + esc(R.cliente) + (R.cuit ? ' · CUIT ' + esc(R.cuit) : '') + ' · ' + esc(fecha || '') + '</p></header>' +
-    '<div class="total"><div class="kpi big"><b>' + $(r.ahorro_total_anual) + '</b><span>ahorro anual estimado (' + n(r.pct_sobre_factura, 1) + '% del gasto)</span></div>' +
-    '<div class="kpi"><b>' + $(r.ahorro_mejoras_anual) + '</b><span>mejoras en la factura</span></div><div class="kpi"><b>' + $(r.ahorro_pool_anual) + '</b><span>pool de energía</span></div>' +
-    (r.ahorro_solar_anual ? '<div class="kpi"><b>' + $(r.ahorro_solar_anual) + '</b><span>más con generación solar (con inversión)</span></div>' : '') +
+    '<div class="total">' + (r.ahorro_ofrecido_anual > 0
+      ? '<div class="kpi big"><b>' + $(r.ahorro_ofrecido_anual) + '</b><span>ahorro anual que le ofrece Eticorp (' + n(r.pct_ofrecido, 1) + '% del gasto)' + (r.ahorro_solar_anual ? ', con y sin inversión' : '') + '</span></div>'
+      : '<div class="kpi big"><b>' + r.ofertas + ' propuesta' + (r.ofertas === 1 ? '' : 's') + '</b><span>de Eticorp para este cliente; el ahorro se calcula con los datos que faltan</span></div>') +
+    (r.ahorro_mejoras_anual ? '<div class="kpi"><b>' + $(r.ahorro_mejoras_anual) + '</b><span>mejoras en la factura (sin inversión o con inversión baja)</span></div>' : '') +
+    (r.ahorro_pool_anual ? '<div class="kpi"><b>' + $(r.ahorro_pool_anual) + '</b><span>pool de energía</span></div>' : '') +
+    (r.ahorro_solar_anual && r.ahorro_solar_anual !== r.ahorro_ofrecido_anual ? '<div class="kpi"><b>' + $(r.ahorro_solar_anual) + '</b><span>con generación solar (requiere inversión)</span></div>' : '') +
     (r.recupero_unico ? '<div class="kpi"><b>' + $(r.recupero_unico) + '</b><span>a reclamar por errores (único)</span></div>' : '') +
     '<div class="kpi"><b>' + r.facturas_analizadas + ' de ' + r.facturas_recibidas + '</b><span>facturas analizadas · ' + r.suministros + ' suministro(s)</span></div></div>' +
     bloques + avisos +
