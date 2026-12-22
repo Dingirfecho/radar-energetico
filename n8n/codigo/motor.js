@@ -216,6 +216,12 @@ function perfilElectrico(fs, P) {
   }
   var energiaFs = fs.filter(function (f) { return f.cargo_energia > 0 && f.kwh > 0; });
   var precio_energia = energiaFs.length ? prom(energiaFs.map(function (f) { return f.cargo_energia / f.kwh; })) : precio_medio * 0.6;
+  // Si la factura trae precios por banda, se usa el menor de los dos cálculos (el cargo total a veces se lee mal)
+  var bandaFs = fs.filter(function (f) { return f.pp > 0 && f.pv > 0 && f.pres > 0 && f.pico + f.valle + f.resto > 0; });
+  if (bandaFs.length) {
+    var pBanda = prom(bandaFs.map(function (f) { return (f.pico * f.pp + f.valle * f.pv + f.resto * f.pres) / (f.pico + f.valle + f.resto); }));
+    precio_energia = energiaFs.length ? Math.min(precio_energia, pBanda) : pBanda;
+  }
 
   var perfil = {
     meses_analizados: n, anualizado: n < 12,
