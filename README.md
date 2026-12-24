@@ -56,7 +56,7 @@ cd app && npm install && npm run dev   # local
 npm run build                          # genera app/dist
 ```
 
-`app/.env` apunta al proyecto de Supabase de pruebas. La rama `gh-pages` tiene la app compilada.
+`app/.env` apunta al proyecto de Supabase de pruebas. La rama `gh-pages` tiene la app compilada y se publica en `radar.ai-q.fit` (el dominio sale de `app/public/CNAME`).
 
 ## Estructura
 
