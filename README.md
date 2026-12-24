@@ -1,9 +1,9 @@
 # Radar Energético
 
 Solución de Eticorp para bajar el costo de energía de una empresa a partir de sus facturas.
-El cliente comparte una carpeta de Google Drive con 12 o más facturas de luz o gas (PDF o foto) y el flujo de n8n:
+Con 12 o más facturas de luz o gas (PDF o foto), el Radar:
 
-1. **Lee las facturas** de la carpeta. Un LLM extrae los datos de cada una (tarifa, potencia contratada y registrada, kWh por franja, precios, factor de potencia, recargos, importe, lectura estimada).
+1. **Lee las facturas.** Un LLM extrae los datos de cada una (tarifa, potencia contratada y registrada, kWh por franja, precios, factor de potencia, recargos, importe, lectura estimada).
 2. **Arma el perfil** de cada punto de suministro: consumo anual, demanda máxima, factor de carga, franjas horarias, precio por kWh y su tendencia, y la **estacionalidad** (índice por estación, amplitud, pico de verano o de invierno).
 3. **Propone mejoras** con ahorro anual estimado, ordenadas primero las que no requieren inversión:
    - Potencia contratada ajustada al pico estacional real (el mes más alto de los últimos 12, con 5% de margen), o subirla si hay multas por exceso.
@@ -16,29 +16,56 @@ El cliente comparte una carpeta de Google Drive con 12 o más facturas de luz o 
    - Elegibilidad: compra directa en el mercado mayorista desde 300 kW por punto de suministro (Res. SE 400/2025 y 293/2026). Entre 100 y 300 kW queda en lista de espera.
    - Puntaje de ajuste del perfil para tres pools: **Base** (contrato térmico a plazo, para consumo parejo), **Renovable** (MATER, para consumo diurno) y **Mixto estacional** (base a plazo y picos al spot, para consumo estacional).
    - Volumen a contratar en MWh/año y ahorro de referencia, a validar con las cotizaciones del pool.
-5. **Entrega**: guarda un informe HTML con la marca Eticorp en la misma carpeta de Drive, devuelve el resultado en JSON y registra una fila en la tabla `radar_energetico` de n8n.
+5. **Entrega**: arma un informe con la marca Eticorp, que se ve en la app y se guarda en PDF.
 
 ![Informe de ejemplo](docs/informe-ejemplo.png)
 
 ## Cómo se usa
 
-```
-POST https://fedeandino.app.n8n.cloud/webhook/radar-energetico-api
-{ "cliente": "Nombre de la empresa", "carpeta": "https://drive.google.com/drive/folders/..." }
+**App (`app/`).** El equipo de Eticorp entra con su cuenta, carga clientes, sube facturas (PDF o fotos) y genera informes. Anda en la computadora y se instala en el celular desde el navegador.
+
+**Formulario de n8n.** Para un análisis suelto desde una carpeta de Google Drive compartida con la cuenta del flujo. Pide usuario de n8n.
+
+## Cómo funciona la app
+
+1. Los archivos van a Supabase (depósito privado `facturas`) y se registran en la tabla `archivos`.
+2. "Generar informe" llama a la función `radar`, que abre un análisis y le avisa a n8n con un pase de un solo uso.
+3. n8n usa el pase para pedir las facturas, el LLM lee las nuevas (de a 20 por ronda) y las reglas calculan el resultado.
+4. n8n entrega lecturas, resultado e informe con el mismo pase. Cada factura se lee una sola vez: las siguientes corridas usan la lectura guardada con las correcciones del equipo.
+
+El webhook de n8n no tiene datos propios: sin un pase vigente, la app no le entrega nada.
+
+**Cuentas.** No hay registro abierto. Un administrador crea un link de un solo uso (vence en 7 días) y la persona elige su mail y contraseña. Con otro link se cambia la contraseña. Los permisos los aplica la base de datos (RLS): una cuenta sin perfil activo no ve nada.
+
+**Primer administrador.** Se crea el link a mano, con un token largo al azar:
+
+```sql
+insert into public.invitaciones (nombre, rol, token_hash) values ('Nombre', 'admin', encode(sha256('TOKEN'), 'hex'));
 ```
 
-La carpeta tiene que estar compartida con la cuenta de Google Drive que usa el flujo. Si la carpeta no tiene facturas o no hay acceso, responde `400` con el motivo.
+y se abre `#/activar/TOKEN` en la app.
+
+## Desarrollo
+
+```
+cd app && npm install && npm run dev   # local
+npm run build                          # genera app/dist
+```
+
+`app/.env` apunta al proyecto de Supabase de pruebas. La rama `gh-pages` tiene la app compilada.
 
 ## Estructura
 
 | Ruta | Qué es |
 | --- | --- |
+| `app/` | App web (React). |
+| `supabase/migrations/` | Tablas, permisos y funciones de la base. |
+| `supabase/functions/radar/` | Servidor de la app: análisis, cuentas y la conexión con n8n. |
 | `n8n/codigo/motor.js` | Reglas de análisis: perfil, estacionalidad, mejoras y pool. Parámetros en `PARAM`. |
 | `n8n/codigo/informe.js` | Informe HTML con la marca Eticorp. |
-| `n8n/nodos/*.js` | Código de los otros nodos (preparar pedido, armar la lectura del LLM, cierre del nodo de análisis). |
 | `pruebas/` | Facturas ficticias y scripts para probar el motor y el informe sin n8n. |
 
-El workflow vive solo en n8n (no se versiona acá). El nodo **Perfil, mejoras y pool** contiene `motor.js` + `informe.js` + `nodos/perfil-final.js` tal cual. Si se cambia una regla, hay que cambiarla en los dos lados.
+El workflow vive solo en n8n (no se versiona acá). El nodo **Perfil, mejoras y pool** contiene `motor.js` + `informe.js` y un cierre propio. Si se cambia una regla, hay que cambiarla en los dos lados.
 
 ## Cómo lee las facturas
 
