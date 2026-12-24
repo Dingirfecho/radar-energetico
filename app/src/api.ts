@@ -26,7 +26,7 @@ export type MiEstado = {
   cliente_id: string; empresa: string; nombre: string
   archivos: { id: string; nombre: string; ruta: string; estado: Archivo['estado'] }[]
   analisis: Pick<Analisis, 'estado' | 'actualizado'> | null
-  listo: { creado: string; ahorro_desde: number | null } | null
+  listo: { creado: string; ahorro_desde: number | null; ahorro_hasta: number | null; solar: boolean; pool: boolean } | null
 }
 
 /** Un análisis que no avanza en 16 minutos se da por caído: la base deja pedir otro. */

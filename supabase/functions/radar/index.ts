@@ -71,13 +71,16 @@ async function armarAviso(analisis_id: string) {
   const a = await correr("srv_aviso", { p_analisis: analisis_id });
   if (!a) return null;
   const r = a.resumen ?? {};
+  const partes = [[r.ahorro_mejoras_anual, "en sus facturas"], [r.ahorro_solar_anual, "con paneles (requiere inversión)"], [r.ahorro_pool_anual, "con el pool (a cotizar)"]]
+    .filter(([n]) => n > 0).map(([n, t]) => `${pesos(n)} ${t}`);
+  const vio = [a.ahorro_desde && `"más de ${pesos(a.ahorro_desde)}"`, a.ahorro_hasta && `"hasta ${pesos(a.ahorro_hasta)}"`].filter(Boolean);
   return [
     `<b>${esc(a.empresa)} ya tiene su plan: hay que llamar</b>`,
     [a.contacto, a.telefono, a.email].filter(Boolean).map(esc).join(" · "),
     r.ahorro_ofrecido_anual > 0
-      ? `Ahorro para ofrecerle: ${pesos(r.ahorro_ofrecido_anual)} por año (${String(r.pct_ofrecido).replace(".", ",")}% del gasto)`
+      ? `Ahorro para ofrecerle: ${pesos(r.ahorro_ofrecido_anual)} por año (${String(r.pct_ofrecido).replace(".", ",")}% del gasto)${partes.length ? ": " + partes.join(", ") : ""}`
       : "No se pudo calcular un ahorro: mirá qué oferta le corresponde en el informe.",
-    a.ahorro_desde ? `En la app vio: "más de ${pesos(a.ahorro_desde)} de ahorro por año"` : "En la app no vio ningún monto.",
+    vio.length ? `En la app vio: ${vio.join(" y ")} de ahorro por año` : "En la app no vio ningún monto.",
     `Facturas analizadas: ${r.facturas_analizadas ?? 0} de ${r.facturas_recibidas ?? 0}`,
     `Informe: ${APP}#/informe/${analisis_id}`,
   ].join("\n");

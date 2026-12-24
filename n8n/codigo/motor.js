@@ -17,6 +17,7 @@ var PARAM = {
   umbral_gudi_kw: 300,        // compra directa en el MEM desde 300 kW por punto (Res. SE 400/2025)
   umbral_espera_kw: 100,      // entre 100 y 300 kW: lista de espera del pool
   // Generación distribuida (Ley 27.424): usuario-generador mediano hasta 300 kW, tope = potencia contratada
+  horas_valle: 6,             // de 23 a 5 h
   solar_kwh_kwp: 1500,        // kWh por año por kWp instalado (conservador para el centro y norte del país)
   solar_cobertura: 0.6,       // la instalación cubre el 60% del consumo diurno (franja resto) para autoconsumir casi todo
   ugme_max_kw: 300,
@@ -142,7 +143,9 @@ function normalizar(lista, P) {
       estimada: d.lectura_estimada === true || String(d.lectura_estimada).toLowerCase() === 'true',
       m3: num(d.consumo_m3), conf: conf
     };
-    if (!f.kwh && f.pico + f.valle + f.resto > 0) f.kwh = f.pico + f.valle + f.resto;
+    var bandas = f.pico + f.valle + f.resto;
+    // Las tres bandas y el total se leen aparte: si no cierran, vale la suma de las bandas
+    if (bandas > 0 && (!f.kwh || (f.pico && f.valle && f.resto && Math.abs(f.kwh - bandas) > f.kwh * 0.02))) f.kwh = bandas;
     // Sin cargo unitario de potencia: se deduce del total cobrado por potencia
     if (!f.pkw && f.cargo_potencia > 0 && f.pc > 0) f.pkw = r2(f.cargo_potencia / f.pc);
     var motivo = !it.leida ? 'No se pudo leer el archivo' : conf < P.umbral_conf ? 'Lectura con confianza baja (' + conf.toFixed(2) + ')' : !mes ? 'No se identificó el mes de la factura' : (serv === 'electricidad' ? !f.kwh : !f.m3) ? 'No se encontró el consumo' : '';
@@ -160,9 +163,33 @@ function normalizar(lista, P) {
   return { facturas: unicas, revisar: revisar, duplicadas: duplicadas };
 }
 
+// Un PDF con muchos meses a veces se lee copiando el cargo de una factura en las demás. Un importe idéntico
+// en 3 meses o más con consumos distintos no es real: ese cargo se descarta en todo el suministro.
+function descartarCargosCopiados(fs) {
+  function copiado(cargo, medida) {
+    var g = {};
+    fs.forEach(function (f) { if (f[cargo] > 0) (g[f[cargo]] = g[f[cargo]] || {})[f[medida]] = 1; });
+    return Object.keys(g).some(function (k) { return Object.keys(g[k]).length >= 3; });
+  }
+  if (copiado('cargo_energia', 'kwh')) fs.forEach(function (f) { f.cargo_energia = 0; });
+  // Con potencia contratada fija es normal pagar siempre lo mismo
+  if (!fs.some(function (f) { return f.pc > 0; }) && copiado('cargo_potencia', 'pr')) fs.forEach(function (f) { f.cargo_potencia = 0; f.pkw = 0; });
+}
+
+// Algunas distribuidoras imprimen cruzadas las bandas valle y resto. El valle dura 6 horas (23 a 5 h): si en dos
+// meses o más el consumo "valle" no entra en esas horas ni a la demanda máxima, incluye consumo diurno.
+function corregirBandas(fs, P) {
+  var imposibles = fs.filter(function (f) { return f.pr > 0 && f.resto > 0 && f.valle > f.resto && f.valle > P.horas_valle * f.dias * f.pr; });
+  if (imposibles.length < 2) return false;
+  fs.forEach(function (f) { var v = f.valle, p = f.pv; f.valle = f.resto; f.resto = v; f.pv = f.pres; f.pres = p; });
+  return true;
+}
+
 // ---------- 2. Perfil de un punto de suministro eléctrico ----------
 function perfilElectrico(fs, P) {
   fs.sort(function (a, b) { return a.mes < b.mes ? -1 : 1; });
+  descartarCargosCopiados(fs);
+  var bandas_corregidas = corregirBandas(fs, P);
   var n = fs.length;
   var meses = fs.map(function (f) {
     var m = Number(f.mes.slice(5, 7));
@@ -231,7 +258,7 @@ function perfilElectrico(fs, P) {
     consumo_mensual_promedio_kwh: r0(media), importe_anual: r0(importe_anual),
     potencia_contratada_kw: pc, demanda_maxima_kw: kw_max, demanda_mediana_kw: kw_p50,
     factor_carga: factor_carga, precio_medio_kwh: precio_medio, precio_energia_kwh: r2(precio_energia),
-    tendencia_precio: tendencia, franjas: franjas,
+    tendencia_precio: tendencia, franjas: franjas, bandas_corregidas: bandas_corregidas,
     estacionalidad: { tipo: tipo_est, indices: indices, amplitud: amplitud, mes_pico: mesPico.etiqueta, mes_valle: mesValle.etiqueta },
     meses: meses
   };
@@ -401,7 +428,7 @@ function ofertasEticorp(p, pool, M, P) {
     var gen = kwp * P.solar_kwh_kwp;
     O.push({
       tipo: 'Solar', titulo: 'Generación solar propia de ~' + kwp + ' kWp',
-      detalle: (p.franjas ? r0(p.franjas.resto * 100) + '% del consumo es de día' : 'Sin franjas horarias en las facturas: se supone la mitad del consumo de día') + '. Una instalación de ~' + kwp + ' kWp generaría unos ' + fmt(gen / 1000) + ' MWh/año (' + r0(gen / (p.consumo_anual_kwh || 1) * 100) + '% del consumo), casi todo para autoconsumo; el excedente se inyecta a la red como usuario-generador (Ley 27.424).',
+      detalle: (p.franjas ? r0(p.franjas.resto * 100) + '% del consumo es de día' + (p.bandas_corregidas ? ' (la factura lo rotula como valle, pero supera lo que se puede consumir en las 6 horas de la noche: confirmar las bandas con la distribuidora)' : '') : 'Sin franjas horarias en las facturas: se supone la mitad del consumo de día') + '. Una instalación de ~' + kwp + ' kWp generaría unos ' + fmt(gen / 1000) + ' MWh/año (' + r0(gen / (p.consumo_anual_kwh || 1) * 100) + '% del consumo), casi todo para autoconsumo; el excedente se inyecta a la red como usuario-generador (Ley 27.424).',
       accion: 'Eticorp cotiza la instalación en compra conjunta con otros clientes (equipos e instalación en bloque). Verificar la adhesión provincial y el trámite con ' + String(p.distribuidora || 'la distribuidora').replace(/\.+$/, '') + '.',
       ahorro_anual: p.precio_energia_kwh ? r0(gen * p.precio_energia_kwh) : 0,
       inversion: 'Media (a cotizar)', supuesto: P.solar_kwh_kwp + ' kWh/kWp por año; ahorro sobre el cargo de energía, sin contar los impuestos que también bajan.'

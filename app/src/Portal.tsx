@@ -5,14 +5,22 @@ import { Subida } from './Subida'
 
 const leer = () => pedir(sb.rpc('mi_estado').returns<MiEstado>()) as Promise<MiEstado>
 
-function Resultado({ ahorro, leidas }: { ahorro: number | null; leidas: boolean }) {
+function Resultado({ listo, leidas }: { listo: NonNullable<MiEstado['listo']>; leidas: boolean }) {
   if (!leidas) return <p className="aviso" role="status">Recibimos tus facturas, pero no pudimos leerlas de forma automática. Las revisa una persona del equipo y te llamamos.</p>
+  const { ahorro_desde: desde, ahorro_hasta: hasta, solar, pool } = listo
+  const extra = [solar && 'paneles solares', pool && 'la compra de energía en grupo'].filter(Boolean).join(' y ')
   return <section className="resultado" role="status">
-    {ahorro ? <>
+    {desde ? <>
       <p>Según tus facturas, tenés</p>
-      <p className="monto">más de {pesos(ahorro)}</p>
+      <p className="monto">más de {pesos(desde)}</p>
       <p>de ahorro estimado por año.</p>
-    </> : <p className="monto">Ya revisamos tus facturas y tenemos una propuesta para vos.</p>}
+    </> : !hasta && <p className="monto">Ya revisamos tus facturas y tenemos una propuesta para vos.</p>}
+    {hasta && <div className={desde ? 'hasta' : undefined}>
+      <p>{desde ? `Y sumando ${extra}, podés llegar` : `Con ${extra}, podés ahorrar`}</p>
+      <p className="monto">hasta {pesos(hasta)}</p>
+      <p>por año.</p>
+      <p className="nota">Es una estimación. {solar && 'Los paneles requieren una inversión. '}El número final sale de la cotización.</p>
+    </div>}
     <p><b>Te vamos a llamar para contarte el plan.</b></p>
   </section>
 }
@@ -50,7 +58,7 @@ export function Portal({ inicial }: { inicial: MiEstado }) {
       <Error_>{accion.error || error}</Error_>
       {corriendo ? <p className="aviso" role="status">Estamos leyendo tus facturas. Suele tardar entre 1 y 3 minutos. Podés cerrar la página: te vamos a llamar igual.</p>
         : fallo ? <Error_>No pudimos terminar el análisis. Tus facturas quedaron guardadas: probá de nuevo en unos minutos.</Error_>
-        : m.listo && <Resultado ahorro={m.listo.ahorro_desde} leidas={m.archivos.some(a => a.estado === 'leida')} />}
+        : m.listo && <Resultado listo={m.listo} leidas={m.archivos.some(a => a.estado === 'leida')} />}
 
       <section>
         <h2>{m.listo ? 'Tus facturas' : 'Subí tus facturas de luz y gas'}</h2>
