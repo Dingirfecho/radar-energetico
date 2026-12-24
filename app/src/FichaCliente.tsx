@@ -1,17 +1,20 @@
-import { useEffect, useRef, useState } from 'react'
-import { ACEPTA, COLUMNAS_ANALISIS, enCurso, fecha, pedir, pesos, radar, sb, subir, type Analisis, type Archivo, type Cliente } from './api'
+import { useEffect, useState } from 'react'
+import { COLUMNAS_ANALISIS, enCurso, fecha, pedir, pesos, radar, sb, type Analisis, type Archivo, type Cliente } from './api'
 import { Dialogo, Error_, useAccion, useDatos } from './ui'
 import { FormCliente } from './Clientes'
 import { Lecturas, porRevisar } from './Lecturas'
+import { Link } from './Link'
+import { Subida } from './Subida'
 
 async function cargar(id: string) {
-  const [cliente, archivos, analisis] = await Promise.all([
+  const [cliente, archivos, analisis, cuentas] = await Promise.all([
     pedir(sb.from('clientes').select('*').eq('id', id).single<Cliente>()),
     pedir(sb.from('archivos').select('*, lecturas(*)').eq('cliente_id', id).order('nombre').returns<Archivo[]>()),
     pedir(sb.from('analisis').select(COLUMNAS_ANALISIS).eq('cliente_id', id).order('creado', { ascending: false }).limit(30).returns<Analisis[]>()),
+    pedir(sb.from('cuentas_cliente').select('id, nombre, email').eq('cliente_id', id).returns<{ id: string; nombre: string; email: string }[]>()),
   ])
   archivos.forEach(a => a.lecturas.sort((x, y) => x.orden - y.orden))
-  return { cliente, archivos, analisis }
+  return { cliente, archivos, analisis, cuentas }
 }
 
 function estadoArchivo(a: Archivo) {
@@ -25,12 +28,10 @@ function estadoArchivo(a: Archivo) {
 export function FichaCliente({ id, esAdmin }: { id: string; esAdmin: boolean }) {
   const { datos, error, recargar } = useDatos(() => cargar(id), [id])
   const accion = useAccion()
-  const [subida, setSubida] = useState<{ hechos: number; total: number } | null>(null)
-  const [fallas, setFallas] = useState<string[]>([])
+  const [subiendo, setSubiendo] = useState(false)
+  const [link, setLink] = useState<{ para: string; token: string } | null>(null)
   const [editar, setEditar] = useState(false)
   const [abierto, setAbierto] = useState<string | null>(null)
-  const [encima, setEncima] = useState(false)
-  const input = useRef<HTMLInputElement>(null)
   const corriendo = enCurso(datos?.analisis[0])
 
   useEffect(() => {
@@ -41,31 +42,12 @@ export function FichaCliente({ id, esAdmin }: { id: string; esAdmin: boolean }) 
 
   if (error && !datos) return <Error_>{error}</Error_>
   if (!datos) return <p>Cargando…</p>
-  const { cliente, archivos, analisis } = datos
+  const { cliente, archivos, analisis, cuentas } = datos
   const ultimo = analisis[0]
   const nuevas = archivos.filter(a => a.estado === 'pendiente').length
   const ultimoListo = analisis.find(a => a.estado === 'listo')
   const corregidas = ultimoListo && archivos.some(a => a.lecturas.some(l => l.corregida && l.corregida > ultimoListo.creado))
 
-  async function agregar(lista: FileList | null) {
-    if (!lista?.length || subida) return
-    const nombres = new Set(archivos.map(a => a.nombre))
-    const malas: string[] = []
-    const fs = [...lista].filter(f => { if (!nombres.has(f.name)) return nombres.add(f.name), true; malas.push(`${f.name}: ya estaba cargada`); return false })
-    let hechos = 0
-    setSubida({ hechos, total: fs.length })
-    const cola = [...fs]
-    await Promise.all([1, 2, 3].map(async () => {
-      for (let f = cola.shift(); f; f = cola.shift()) {
-        const e = await subir(id, f).catch(() => `${f!.name}: se cortó la conexión`)
-        if (e) malas.push(e)
-        setSubida({ hechos: ++hechos, total: fs.length })
-      }
-    }))
-    setFallas(malas); setSubida(null)
-    if (input.current) input.current.value = ''
-    recargar()
-  }
   const borrar = (a: Archivo) => confirm(`¿Borrar ${a.nombre}?`) && accion.correr(async () => {
     await pedir(sb.from('archivos').delete().eq('id', a.id).select('id'))
     await sb.storage.from('facturas').remove([a.ruta])
@@ -82,18 +64,25 @@ export function FichaCliente({ id, esAdmin }: { id: string; esAdmin: boolean }) 
   return <>
     <a href="#/" className="volver">← Clientes</a>
     <div className="titulo">
-      <div><h1>{cliente.nombre}</h1><p className="suave">{[cliente.cuit, cliente.contacto].filter(Boolean).join(' · ')}</p></div>
+      <div><h1>{cliente.nombre}</h1><p className="suave">{[cliente.cuit, cliente.contacto].filter(Boolean).join(' · ')}</p>
+        {(cliente.telefono || cliente.email) && <p className="suave contacto">
+          {cliente.telefono && <a href={`tel:${cliente.telefono.replace(/[^\d+]/g, '')}`}>{cliente.telefono}</a>}
+          {cliente.email && <a href={`mailto:${cliente.email}`}>{cliente.email}</a>}</p>}</div>
       <div className="acciones">
         <button onClick={() => setEditar(true)}>Editar</button>
+        {cuentas.map(c => <button key={c.id} disabled={accion.ocupado} onClick={() => accion.correr(async () => {
+          setLink({ para: c.nombre, token: (await radar<{ token: string }>('link_cliente', { cuenta_id: c.id })).token })
+        })}>Link para cambiar contraseña</button>)}
         {esAdmin && <button className="peligro" onClick={borrarCliente} disabled={accion.ocupado}>Borrar</button>}
       </div>
     </div>
+    {link && <Link {...link} />}
     {cliente.notas && <p className="notas">{cliente.notas}</p>}
     <Error_>{accion.error || error}</Error_>
 
     <section>
       <div className="titulo"><h2>Informes</h2>
-        <button className="primario" onClick={analizar} disabled={accion.ocupado || corriendo || !!subida || !archivos.length}>
+        <button className="primario" onClick={analizar} disabled={accion.ocupado || corriendo || subiendo || !archivos.length}>
           {corriendo ? 'Analizando…' : ultimoListo ? 'Actualizar informe' : 'Generar informe'}</button>
       </div>
       {corriendo && <p className="aviso" role="status">Leyendo las facturas y calculando. Suele tardar entre 1 y 3 minutos. Podés salir y volver.</p>}
@@ -110,14 +99,7 @@ export function FichaCliente({ id, esAdmin }: { id: string; esAdmin: boolean }) 
 
     <section>
       <h2>Facturas {archivos.length > 0 && <small>({archivos.length})</small>}</h2>
-      <div className={'soltar' + (encima ? ' encima' : '')}
-        onDragOver={e => { e.preventDefault(); setEncima(true) }} onDragLeave={() => setEncima(false)}
-        onDrop={e => { e.preventDefault(); setEncima(false); agregar(e.dataTransfer.files) }}>
-        <button onClick={() => input.current!.click()} disabled={!!subida}>{subida ? `Subiendo ${subida.hechos} de ${subida.total}…` : 'Subir PDF o fotos'}</button>
-        <small>Un PDF puede traer varias facturas. Hasta 14 MB por archivo.</small>
-        <input ref={input} type="file" multiple accept={ACEPTA} hidden onChange={e => agregar(e.target.files)} />
-      </div>
-      {fallas.length > 0 && <Error_>{fallas.map(f => <span key={f} className="linea">{f}</span>)}</Error_>}
+      <Subida cliente={id} cargadas={archivos.map(a => a.nombre)} subiendo={setSubiendo} listo={recargar} />
       <ul className="lista">
         {archivos.map(a => <li key={a.id} className="fila">
           <button className="plano nombre" disabled={a.estado !== 'leida'} onClick={() => setAbierto(a.id)}>{a.nombre}</button>

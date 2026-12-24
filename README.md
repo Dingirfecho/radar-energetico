@@ -22,7 +22,9 @@ Con 12 o más facturas de luz o gas (PDF o foto), el Radar:
 
 ## Cómo se usa
 
-**App (`app/`).** El equipo de Eticorp entra con su cuenta, carga clientes, sube facturas (PDF o fotos) y genera informes. Anda en la computadora y se instala en el celular desde el navegador.
+**App, para el cliente.** Se registra solo en `#/registro`, sube sus facturas y ve desde cuánto puede ahorrar por año. No ve el informe: cuando está listo, le llega un aviso al equipo con sus datos para llamarlo.
+
+**App, para el equipo de Eticorp.** Entra con su cuenta, ve a los clientes que se registraron, puede cargar otros, corrige lecturas y ve los informes. Anda en la computadora y se instala en el celular desde el navegador.
 
 **Formulario de n8n.** Para un análisis suelto desde una carpeta de Google Drive compartida con la cuenta del flujo. Pide usuario de n8n.
 
@@ -35,7 +37,9 @@ Con 12 o más facturas de luz o gas (PDF o foto), el Radar:
 
 El webhook de n8n no tiene datos propios: sin un pase vigente, la app no le entrega nada.
 
-**Cuentas.** No hay registro abierto. Un administrador crea un link de un solo uso (vence en 7 días) y la persona elige su mail y contraseña. Con otro link se cambia la contraseña. Los permisos los aplica la base de datos (RLS): una cuenta sin perfil activo no ve nada.
+**Lo que ve el cliente.** `mi_estado()` devuelve solo sus archivos y un monto: las mejoras calculadas con sus facturas (sin pool ni solar), redondeado hacia abajo. No se muestra si es menor a $ 100.000 o mayor al 30% del gasto, que suele ser un error de lectura. Los límites (60 archivos y 5 análisis por día por cliente, 60 análisis y 100 registros por día en total) están en `0002_registro_clientes.sql`.
+
+**Cuentas del equipo.** Un administrador crea un link de un solo uso (vence en 7 días) y la persona elige su mail y contraseña. Con otro link se cambia la contraseña. Los permisos los aplica la base de datos (RLS): una cuenta sin perfil activo no ve nada.
 
 **Primer administrador.** Se crea el link a mano, con un token largo al azar:
 

@@ -50,6 +50,11 @@ dialog header { display: flex; justify-content: space-between; align-items: cent
 .lectura { border-top: 1px solid var(--linea); margin-top: 1rem; padding-top: 1rem; }
 .campos { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 0 .9rem; } .campos .campo { margin: .5rem 0; }
 .acceso { min-height: 100dvh; display: grid; place-items: center; padding: 1rem; } .tarjeta { background: #fff; border: 1px solid var(--linea); border-radius: 14px; padding: 2rem 1.6rem; width: min(400px, 100%); } .tarjeta img { border-radius: 12px; margin-bottom: .8rem; } .tarjeta button { width: 100%; }
+.trampa { position: absolute; left: -9999px; }
+.contacto { display: flex; gap: .3rem 1rem; flex-wrap: wrap; }
+.resultado { margin-top: 1rem; background: #fff; border: 1px solid var(--linea); border-radius: 12px; padding: 1.6rem 1.2rem; text-align: center; }
+.resultado .monto { font: 700 clamp(1.35rem, 6vw, 2.2rem)/1.25 Montserrat, sans-serif; color: var(--verde); }
+button.ancho { width: 100%; margin-top: 1rem; }
 iframe { width: 100%; min-height: 70vh; border: 1px solid var(--linea); border-radius: 10px; background: #fff; }
 @media (max-width: 600px) {
   .enlinea { grid-template-columns: 1fr; } .marca span { display: none; } nav { gap: .7rem; }

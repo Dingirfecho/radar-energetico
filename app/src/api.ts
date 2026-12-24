@@ -4,7 +4,8 @@ export const URL_BASE = import.meta.env.VITE_SUPABASE_URL as string
 export const sb = createClient(URL_BASE, import.meta.env.VITE_SUPABASE_KEY as string)
 
 export type Perfil = { id: string; nombre: string; email: string; rol: 'admin' | 'asesor'; activo: boolean }
-export type Cliente = { id: string; nombre: string; cuit: string | null; contacto: string | null; notas: string | null }
+export type Cliente = { id: string; nombre: string; cuit: string | null; contacto: string | null; notas: string | null
+  telefono: string | null; email: string | null; origen: 'equipo' | 'web' }
 export type Datos = Record<string, string | number | boolean | null>
 export type Lectura = { id: string; orden: number; datos: Datos; correcciones: Datos; corregida: string | null }
 export type Archivo = {
@@ -20,8 +21,16 @@ export type Analisis = {
 }
 export const COLUMNAS_ANALISIS = 'id, estado, mensaje, ronda, creado, actualizado, aprobado, resumen:resultado->resumen'
 
+/** Lo que ve un cliente que se registró solo. */
+export type MiEstado = {
+  cliente_id: string; empresa: string; nombre: string
+  archivos: { id: string; nombre: string; ruta: string; estado: Archivo['estado'] }[]
+  analisis: Pick<Analisis, 'estado' | 'actualizado'> | null
+  listo: { creado: string; ahorro_desde: number | null } | null
+}
+
 /** Un análisis que no avanza en 16 minutos se da por caído: la base deja pedir otro. */
-export const enCurso = (a?: Analisis) =>
+export const enCurso = (a?: Pick<Analisis, 'estado' | 'actualizado'> | null) =>
   !!a && (a.estado === 'en_cola' || a.estado === 'leyendo') && Date.now() - Date.parse(a.actualizado) < 16 * 60e3
 
 /** Devuelve los datos de una consulta o lanza el error con un texto para mostrar. */
@@ -56,7 +65,7 @@ export async function subir(cliente: string, f: File): Promise<string | null> {
   const id = crypto.randomUUID()
   const ruta = `${cliente}/${id}`
   const { error } = await sb.storage.from('facturas').upload(ruta, new Blob([f], { type: mime }), { contentType: mime })
-  if (error) return `${f.name}: ${error.message}`
+  if (error) return `${f.name}: ${/row-level security/.test(error.message) ? 'llegaste al máximo de archivos' : error.message}`
   const { error: e2 } = await sb.from('archivos').insert({ id, cliente_id: cliente, nombre: f.name, ruta, mime, tamano: f.size })
   if (e2) {
     await sb.storage.from('facturas').remove([ruta])
