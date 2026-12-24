@@ -22,7 +22,7 @@ Con 12 o más facturas de luz o gas (PDF o foto), el Radar:
 
 ## Cómo se usa
 
-**App, para el cliente.** Se registra solo en `#/registro`, sube sus facturas y ve desde cuánto puede ahorrar por año. No ve el informe: cuando está listo, le llega un aviso al equipo con sus datos para llamarlo.
+**App, para el cliente.** Se registra solo en `#/registro`, sube sus facturas y ve desde cuánto y hasta cuánto puede ahorrar por año. No ve el informe: cuando está listo, le llega un aviso al equipo con sus datos para llamarlo.
 
 **App, para el equipo de Eticorp.** Entra con su cuenta, ve a los clientes que se registraron, puede cargar otros, corrige lecturas y ve los informes. Anda en la computadora y se instala en el celular desde el navegador.
 
@@ -37,7 +37,7 @@ Con 12 o más facturas de luz o gas (PDF o foto), el Radar:
 
 El webhook de n8n no tiene datos propios: sin un pase vigente, la app no le entrega nada.
 
-**Lo que ve el cliente.** `mi_estado()` devuelve solo sus archivos y un monto: las mejoras calculadas con sus facturas (sin pool ni solar), redondeado hacia abajo. No se muestra si es menor a $ 100.000 o mayor al 30% del gasto, que suele ser un error de lectura. Los límites (60 archivos y 5 análisis por día por cliente, 60 análisis y 100 registros por día en total) están en `0002_registro_clientes.sql`.
+**Lo que ve el cliente.** `mi_estado()` devuelve solo sus archivos y dos montos redondeados hacia abajo: "más de" (las mejoras calculadas con sus facturas) y "hasta" (suma paneles y pool, con la aclaración de que es una estimación; se oculta si pasa el 60% del gasto). El primero no se muestra si es menor a $ 100.000 o mayor al 30% del gasto, que suele ser un error de lectura. Los límites (60 archivos y 5 análisis por día por cliente, 60 análisis y 100 registros por día en total) están en `0002_registro_clientes.sql`.
 
 **Cuentas del equipo.** Un administrador crea un link de un solo uso (vence en 7 días) y la persona elige su mail y contraseña. Con otro link se cambia la contraseña. Los permisos los aplica la base de datos (RLS): una cuenta sin perfil activo no ve nada.
 
@@ -93,6 +93,8 @@ Cada informe termina con "Qué le ofrece Eticorp", también para clientes de men
 Si falta un dato, el ahorro queda "a definir": no se inventa.
 
 El encabezado del informe muestra primero el **ahorro anual que le ofrece Eticorp**: mejoras + pool + solar (el solar aclara que requiere inversión). Las tarjetas en $ 0 no se muestran.
+
+**Control de la lectura:** el LLM copia cada renglón de energía y de potencia y la suma la hace el workflow; si lee menos facturas que las que encontró en el archivo, reintenta. El motor descarta un cargo idéntico repetido en 3 meses o más con consumos distintos, usa la suma de las bandas si el total no cierra y, si el consumo "valle" de dos meses o más no entra en 6 horas por noche a la demanda máxima, trata esa banda como diurna y lo deja aclarado en el informe para confirmarlo con la distribuidora. Prueba: `node pruebas/probar-lectura.js`.
 
 **Picos de demanda:** si la factura no trae la potencia contratada y lo cobrado por potencia sigue a la demanda registrada de cada mes (correlación > 0,7 y $/kW parejo en los últimos 6 meses), se propone bajar un 10% el pico en los meses que superan la mediana, con el $/kW de las últimas facturas. Si no se puede confirmar cómo se cobra la potencia, se ofrece "Control de los picos de demanda" sin ahorro calculado.
 

@@ -32,7 +32,7 @@ function informeHTML(R, fecha) {
         '<div class="kpi"><b>' + n(p.demanda_maxima_kw) + ' kW</b><span>demanda máxima · ' + (p.potencia_contratada_kw > 0 ? 'contrata ' + n(p.potencia_contratada_kw) + ' kW' : 'contratada: sin dato') + '</span></div>' +
         '<div class="kpi"><b>' + $(p.importe_anual) + '</b><span>gasto anual · ' + $(p.precio_medio_kwh) + '/kWh</span></div>' +
         '<div class="kpi"><b>' + n(p.factor_carga, 2) + '</b><span>factor de carga</span></div>';
-    var franjas = p.franjas ? '<p><b>Franjas horarias:</b> pico ' + pct(p.franjas.pico) + ' · valle ' + pct(p.franjas.valle) + ' · resto ' + pct(p.franjas.resto) + '</p>' : '';
+    var franjas = p.franjas ? '<p><b>Franjas horarias:</b> pico ' + pct(p.franjas.pico) + ' · valle ' + pct(p.franjas.valle) + ' · resto ' + pct(p.franjas.resto) + (p.bandas_corregidas ? '. La factura trae cruzadas las bandas valle y resto: a confirmar con la distribuidora' : '') + '</p>' : '';
     var tend = p.tendencia_precio != null ? '<p><b>Precio por kWh:</b> ' + (p.tendencia_precio >= 0 ? 'subió ' : 'bajó ') + pct(Math.abs(p.tendencia_precio)) + ' entre el inicio y el final del período.</p>' : '';
     var est = '<p><b>Estacionalidad:</b> ' + esc(e.tipo) + (e.mes_pico && e.amplitud >= 1.05 ? '. Mes más alto: ' + esc(e.mes_pico) + '; más bajo: ' + esc(e.mes_valle) + '.' : '') + '</p>';
     var mej = s.mejoras.length ? '<table><tr><th>Mejora</th><th>Qué vimos</th><th>Qué hacer</th><th>Ahorro anual</th><th>Inversión</th></tr>' + s.mejoras.map(function (m) {
