@@ -24,7 +24,35 @@ export function Entrar() {
       <Error_>{error}</Error_>
       <button className="primario" disabled={ocupado}>{ocupado ? 'Entrando…' : 'Entrar'}</button>
     </form>
-    <p className="suave chico">¿No tenés cuenta u olvidaste la contraseña? Pedile un link a un administrador.</p>
+    <p>¿Tu empresa todavía no tiene cuenta? <a href="#/registro">Registrala gratis</a></p>
+    <p className="suave chico">¿Olvidaste la contraseña? Escribinos a <a href="mailto:info@eticorp.com.ar">info@eticorp.com.ar</a> y te mandamos un link para cambiarla.</p>
+  </Tarjeta>
+}
+
+export function Registro() {
+  const { ocupado, error, correr } = useAccion()
+  return <Tarjeta>
+    <p>Subí tus facturas de luz y gas y te decimos desde cuánto podés ahorrar por año. Es gratis.</p>
+    <form onSubmit={e => {
+      const v = valores(e)
+      correr(async () => {
+        const { email } = await radar<{ email: string }>('registrar', v)
+        await entrar(email, v.clave)
+        location.hash = '#/'
+      })
+    }}>
+      <Campo etiqueta="Empresa" name="empresa" autoComplete="organization" maxLength={120} required />
+      <Campo etiqueta="CUIT (opcional)" name="cuit" inputMode="numeric" maxLength={20} />
+      <Campo etiqueta="Tu nombre" name="nombre" autoComplete="name" maxLength={120} required />
+      <Campo etiqueta="Teléfono, con código de área" name="telefono" type="tel" autoComplete="tel" maxLength={40} required />
+      <Campo etiqueta="Mail" name="email" type="email" autoComplete="username" maxLength={200} required />
+      <Campo etiqueta="Contraseña (10 caracteres o más)" name="clave" type="password" minLength={10} autoComplete="new-password" required />
+      <div className="trampa" aria-hidden="true"><Campo etiqueta="Sitio web" name="web" tabIndex={-1} autoComplete="off" /></div>
+      <Error_>{error}</Error_>
+      <p className="suave chico">Al crear la cuenta aceptás que Eticorp analice tus facturas y te llame para contarte el plan.</p>
+      <button className="primario" disabled={ocupado}>{ocupado ? 'Creando la cuenta…' : 'Crear cuenta'}</button>
+    </form>
+    <p>¿Ya tenés cuenta? <a href="#/">Entrá</a></p>
   </Tarjeta>
 }
 

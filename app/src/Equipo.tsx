@@ -1,25 +1,20 @@
 import { useState } from 'react'
 import { pedir, radar, sb, type Perfil } from './api'
+import { Link } from './Link'
 import { Campo, Error_, useAccion, useDatos, valores } from './ui'
 
 export function Equipo({ yo }: { yo: string }) {
   const { datos, error, recargar } = useDatos(() => pedir(sb.from('perfiles').select('*').order('nombre').returns<Perfil[]>()), [])
   const accion = useAccion()
-  const [link, setLink] = useState<{ para: string; url: string } | null>(null)
-  const [copiado, setCopiado] = useState(false)
+  const [link, setLink] = useState<{ para: string; token: string } | null>(null)
   const invitar = (para: string, pedido: object) => accion.correr(async () => {
     const { token } = await radar<{ token: string }>('invitar', pedido)
-    setCopiado(false)
-    setLink({ para, url: `${location.origin}${location.pathname}#/activar/${token}` })
+    setLink({ para, token })
   })
   return <>
     <h1>Equipo</h1>
     <Error_>{accion.error || error}</Error_>
-    {link && <div className="aviso">
-      <p>Mandale este link a <b>{link.para}</b>. Sirve una sola vez y vence en 7 días.</p>
-      <input readOnly value={link.url} aria-label="Link de acceso" onFocus={e => e.target.select()} />
-      <button onClick={() => navigator.clipboard.writeText(link.url).then(() => setCopiado(true))}>{copiado ? 'Copiado' : 'Copiar'}</button>
-    </div>}
+    {link && <Link {...link} />}
     <section>
       <h2>Sumar a alguien</h2>
       <form className="enlinea" onSubmit={e => { const f = e.currentTarget, v = valores(e); invitar(v.nombre, v).then(ok => ok && f.reset()) }}>

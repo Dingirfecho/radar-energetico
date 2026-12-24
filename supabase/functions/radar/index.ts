@@ -1,10 +1,12 @@
 // Radar Energético · servidor de la app.
 // - Equipo (con sesión): pedir un análisis e invitar usuarios.
 // - Con link de acceso: elegir mail y contraseña.
+// - Clientes: registrarse y mandar a analizar sus facturas.
 // - n8n (con un pase de un solo uso por análisis): tomar las facturas y entregar el resultado.
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const N8N = "https://fedeandino.app.n8n.cloud/webhook/radar-energetico-app";
+const APP = "https://dingirfecho.github.io/radar-energetico/";
 const POR_RONDA = 20;
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -61,6 +63,32 @@ async function avisarN8n(analisis_id: string, pase: string) {
   }
 }
 
+const pesos = (n: unknown) => "$ " + Math.round(Number(n) || 0).toLocaleString("es-AR");
+const esc = (t: unknown) => String(t ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/** Mensaje para el equipo cuando un cliente que se registró solo ya tiene su plan. */
+async function armarAviso(analisis_id: string) {
+  const a = await correr("srv_aviso", { p_analisis: analisis_id });
+  if (!a) return null;
+  const r = a.resumen ?? {};
+  return [
+    `<b>${esc(a.empresa)} ya tiene su plan: hay que llamar</b>`,
+    [a.contacto, a.telefono, a.email].filter(Boolean).map(esc).join(" · "),
+    r.ahorro_ofrecido_anual > 0
+      ? `Ahorro para ofrecerle: ${pesos(r.ahorro_ofrecido_anual)} por año (${String(r.pct_ofrecido).replace(".", ",")}% del gasto)`
+      : "No se pudo calcular un ahorro: mirá qué oferta le corresponde en el informe.",
+    a.ahorro_desde ? `En la app vio: "más de ${pesos(a.ahorro_desde)} de ahorro por año"` : "En la app no vio ningún monto.",
+    `Facturas analizadas: ${r.facturas_analizadas ?? 0} de ${r.facturas_recibidas ?? 0}`,
+    `Informe: ${APP}#/informe/${analisis_id}`,
+  ].join("\n");
+}
+
+async function cuentaConLink(token: unknown) {
+  const { data } = await db.from("cuentas_cliente").select("id, nombre, email").eq("link_hash", await hash(token))
+    .gt("link_vence", new Date().toISOString()).maybeSingle();
+  return data;
+}
+
 async function invitacionVigente(token: unknown) {
   const { data } = await db.from("invitaciones").select("*").eq("token_hash", await hash(token))
     .is("usada", null).gt("vence", new Date().toISOString()).maybeSingle();
@@ -76,6 +104,49 @@ const acciones: Record<string, (b: any, req: Request) => Promise<unknown>> = {
     const id = await correr("srv_abrir_analisis", { p_cliente: b.cliente_id, p_usuario: u.id, p_hash: await hash(pase) });
     await avisarN8n(id, pase);
     return { analisis_id: id };
+  },
+
+  async registrar(b, req) {
+    if (b.web) throw new Aviso("No se pudo crear la cuenta"); // campo oculto: solo lo completan los robots
+    const t = (v: unknown, max: number) => String(v ?? "").trim().slice(0, max);
+    const empresa = t(b.empresa, 120), nombre = t(b.nombre, 120), telefono = t(b.telefono, 40), email = t(b.email, 200).toLowerCase();
+    const clave = String(b.clave ?? "");
+    if (!empresa || !nombre) throw new Aviso("Completá la empresa y tu nombre");
+    if (telefono.replace(/\D/g, "").length < 8) throw new Aviso("Revisá el teléfono: poné el código de área");
+    if (!/^\S+@\S+\.\S+$/.test(email)) throw new Aviso("Revisá el mail");
+    if (clave.length < 10) throw new Aviso("La contraseña tiene que tener al menos 10 caracteres");
+    const ip = (req.headers.get("x-forwarded-for") ?? "").split(",")[0].trim();
+    if (!await correr("srv_permitir_registro", { p_ip: await hash("radar" + ip) })) {
+      throw new Aviso("Recibimos muchos registros seguidos. Probá de nuevo más tarde.", 429);
+    }
+    const { data, error } = await db.auth.admin.createUser({ email, password: clave, email_confirm: true });
+    if (error) throw new Aviso(error.code === "email_exists" ? "Ya hay una cuenta con ese mail. Entrá con tu contraseña." : "No se pudo crear la cuenta: " + error.message);
+    try {
+      await correr("srv_crear_cuenta", {
+        p_usuario: data.user.id, p_empresa: empresa, p_cuit: t(b.cuit, 20) || null, p_nombre: nombre, p_telefono: telefono, p_email: email,
+      });
+    } catch (e) { await db.auth.admin.deleteUser(data.user.id); throw e; }
+    return { email };
+  },
+
+  async enviar(_b, req) {
+    const jwt = (req.headers.get("authorization") ?? "").replace(/^Bearer /i, "");
+    const { data } = await db.auth.getUser(jwt);
+    if (!data?.user) throw new Aviso("Iniciá sesión de nuevo", 401);
+    const pase = claveNueva();
+    const id = await correr("srv_abrir_analisis_cliente", { p_cuenta: data.user.id, p_hash: await hash(pase) });
+    await avisarN8n(id, pase);
+    return { ok: true };
+  },
+
+  async link_cliente(b, req) {
+    await usuario(req);
+    const token = claveNueva();
+    const { data, error } = await db.from("cuentas_cliente")
+      .update({ link_hash: await hash(token), link_vence: new Date(Date.now() + 7 * 864e5).toISOString() }).eq("id", b.cuenta_id).select("id");
+    if (error) throw error;
+    if (!data.length) throw new Aviso("No existe esa cuenta", 404);
+    return { token };
   },
 
   async invitar(b, req) {
@@ -102,6 +173,8 @@ const acciones: Record<string, (b: any, req: Request) => Promise<unknown>> = {
   },
 
   async ver_invitacion(b) {
+    const c = await cuentaConLink(b.token);
+    if (c) return { nombre: c.nombre, email: c.email };
     const i = await invitacionVigente(b.token);
     let email = null;
     if (i.usuario_id) email = (await db.from("perfiles").select("email").eq("id", i.usuario_id).single()).data?.email;
@@ -109,10 +182,17 @@ const acciones: Record<string, (b: any, req: Request) => Promise<unknown>> = {
   },
 
   async activar(b) {
-    const i = await invitacionVigente(b.token);
     const clave = String(b.clave ?? "");
     const email = String(b.email ?? "").trim().toLowerCase();
     if (clave.length < 10) throw new Aviso("La contraseña tiene que tener al menos 10 caracteres");
+    const c = await cuentaConLink(b.token);
+    if (c) {
+      const { error } = await db.auth.admin.updateUserById(c.id, { password: clave });
+      if (error) throw new Aviso("No se pudo guardar la contraseña: " + error.message);
+      await db.from("cuentas_cliente").update({ link_hash: null, link_vence: null }).eq("id", c.id);
+      return { email: c.email };
+    }
+    const i = await invitacionVigente(b.token);
     if (!i.usuario_id && !/^\S+@\S+\.\S+$/.test(email)) throw new Aviso("Revisá el mail");
     // Se marca como usada antes de crear la cuenta: dos pedidos a la vez no pueden usar el mismo link.
     const { data: tomada } = await db.from("invitaciones").update({ usada: new Date().toISOString() })
@@ -160,7 +240,9 @@ const acciones: Record<string, (b: any, req: Request) => Promise<unknown>> = {
     });
     if (!r) throw new Aviso("Pase inválido", 403);
     if (r === "sigue") await avisarN8n(b.analisis_id, pase);
-    return { estado: r };
+    // El aviso lo manda n8n. Si no se puede armar, el informe ya quedó guardado.
+    const aviso = r === "listo" ? await armarAviso(b.analisis_id).catch((e) => (console.error("aviso", e), null)) : null;
+    return { estado: r, aviso };
   },
 };
 
