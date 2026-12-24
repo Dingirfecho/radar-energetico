@@ -6,7 +6,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const N8N = "https://fedeandino.app.n8n.cloud/webhook/radar-energetico-app";
-const APP = "https://dingirfecho.github.io/radar-energetico/";
+const APP = "https://radar.ai-q.fit/";
 const POR_RONDA = 20;
 const CORS = {
   "Access-Control-Allow-Origin": "*",
